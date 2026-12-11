@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from mingtu_ai import AppConfig, NamingSuggestion
 from mingtu_ai.app import ApplicationCoordinator, ProcessingError, SuggestionProposal
-from mingtu_ai.cli import _watch_directories, build_parser, main
+from mingtu_ai.cli import _config_from_args, _watch_directories, build_parser, main
 from mingtu_ai.ui import NativeUiUnavailable
 from mingtu_ai.diagnostics import CheckResult, CheckStatus, DoctorReport
 from mingtu_ai.history import EventStatus, EventType, HistoryStore
@@ -143,6 +144,28 @@ class CliTests(unittest.TestCase):
         self.assertEqual(kwargs["model_path"], Path("/tmp/model.gguf"))
         self.assertEqual(kwargs["mmproj_path"], Path("/tmp/mmproj.gguf"))
 
+    def test_llama_server_uses_cli_override_then_environment_then_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bin_directory = root / "custom tools"
+            bin_directory.mkdir()
+            executable = bin_directory / "llama-server.exe"
+            executable.touch(mode=0o700)
+            environment = {"PATH": str(bin_directory)}
+            parser = build_parser(environment)
+            args = parser.parse_args([])
+
+            self.assertEqual(_config_from_args(args, environment).llama.binary, executable)
+            self.assertIsNone(_config_from_args(args, {"PATH": str(root)}).llama.binary)
+
+            env_override = root / "env server"
+            environment["MINGTU_AI_LLAMA_SERVER"] = str(env_override)
+            self.assertEqual(_config_from_args(args, environment).llama.binary, env_override)
+
+            cli_override = root / "cli server"
+            args = parser.parse_args(["--llama-server", str(cli_override)])
+            self.assertEqual(_config_from_args(args, environment).llama.binary, cli_override)
+
     def test_resolve_ollama_is_a_main_cli_mode(self) -> None:
         output = io.StringIO()
         error = io.StringIO()
@@ -186,6 +209,67 @@ class CliTests(unittest.TestCase):
         native.assert_called_once_with(coordinator)
         self.assertFalse(FakeCoordinator.ran_forever)
         self.assertTrue(FakeCoordinator.closed)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires the Linux resident watcher")
+    def test_course_console_watches_accepts_and_restores_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            watched = root / "watched"
+            watched.mkdir()
+            source = watched / "notes.txt"
+            target = watched / "CUDA_錯誤.txt"
+            database = root / "history.sqlite3"
+            suggestion_ready = threading.Event()
+            content = "CUDA out of memory"
+
+            class Output(io.StringIO):
+                def write(self, text):
+                    written = super().write(text)
+                    if "收到新的檔名建議" in text:
+                        suggestion_ready.set()
+                    return written
+
+            def script():
+                # The console reads its first command after registering the watch.
+                source.write_text(content, encoding="utf-8")
+                self.assertTrue(suggestion_ready.wait(timeout=5))
+                self.assertTrue(source.exists())
+                self.assertFalse(target.exists())
+                yield "pending\n"
+                yield "accept 1\n"
+                self.assertTrue(target.exists())
+                self.assertFalse(source.exists())
+                yield "history\n"
+                yield "undo 2\n"
+                self.assertEqual(source.read_text(encoding="utf-8"), content)
+                self.assertFalse(target.exists())
+                yield "quit\n"
+
+            commands = script()
+
+            class Input(io.StringIO):
+                def readline(self, _size=-1):
+                    return next(commands, "")
+
+            def make_coordinator(**options):
+                return ApplicationCoordinator(
+                    **options, runtime_factory=fake_runtime,
+                    provider_factory=lambda _runtime: StaticProvider(),
+                )
+
+            output = Output()
+            with patch("mingtu_ai.cli.ApplicationCoordinator", side_effect=make_coordinator):
+                code = main(
+                    ["--course", "--watch", str(watched), "--history-db", str(database)],
+                    stdin=Input(), stdout=output, environ={},
+                )
+
+            self.assertEqual(code, 0)
+            self.assertIn("#1 'notes.txt' → 'CUDA_錯誤.txt'", output.getvalue())
+            self.assertIn("#2 rename success", output.getvalue())
+            history = HistoryStore(database).list_recent()
+            self.assertEqual([event.event_type for event in history],
+                             [EventType.UNDO, EventType.RENAME, EventType.SUGGESTION])
 
     def test_missing_native_ui_falls_back_to_headless(self) -> None:
         output = io.StringIO()

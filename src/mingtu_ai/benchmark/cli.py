@@ -8,7 +8,12 @@ from pathlib import Path
 import sys
 from typing import Sequence, TextIO
 
-from mingtu_ai.config import LlamaServerConfig, ProviderConfig
+from mingtu_ai.config import (
+    LLAMA_SERVER_NOT_FOUND,
+    LlamaServerConfig,
+    ProviderConfig,
+    resolve_llama_server_path,
+)
 from mingtu_ai.providers import LocalGemmaProvider
 from mingtu_ai.runtime import LlamaServerRuntime
 
@@ -34,8 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--llama-server",
         type=Path,
-        default=Path("/usr/bin/llama-server"),
-        help="local llama-server executable",
+        help="local llama-server executable (defaults to MINGTU_AI_LLAMA_SERVER or PATH)",
     )
     parser.add_argument("--context-size", type=int, default=8192)
     parser.add_argument("--n-gpu-layers", type=int, default=99)
@@ -88,8 +92,11 @@ def main(
         return 2
 
     try:
+        binary = resolve_llama_server_path(args.llama_server)
+        if binary is None:
+            raise FileNotFoundError(LLAMA_SERVER_NOT_FOUND)
         llama_config = LlamaServerConfig(
-            binary=args.llama_server.expanduser().absolute(),
+            binary=binary,
             model_path=args.model.expanduser().absolute(),
             mmproj_path=args.mmproj.expanduser().absolute() if args.mmproj else None,
             context_size=args.context_size,
@@ -101,7 +108,7 @@ def main(
             runtime_factory=lambda: LlamaServerRuntime(llama_config),
             provider_factory=lambda runtime: LocalGemmaProvider(runtime, provider_config),
             run_metadata={
-                "llama_server": str(llama_config.binary),
+                "llama_server": str(binary),
                 "model_path": str(llama_config.model_path),
                 "mmproj_path": str(llama_config.mmproj_path) if llama_config.mmproj_path else None,
                 "host": "127.0.0.1",
@@ -111,7 +118,7 @@ def main(
                 "reproducibility": collect_runtime_provenance(
                     model_path=llama_config.model_path,
                     mmproj_path=llama_config.mmproj_path,
-                    llama_server_path=llama_config.binary,
+                    llama_server_path=binary,
                 ),
             },
         )

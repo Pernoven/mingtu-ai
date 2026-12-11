@@ -6,7 +6,11 @@ the managed server always listens on ``127.0.0.1:3001``.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from functools import partial
+import os
 from pathlib import Path
+import shutil
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -51,13 +55,35 @@ _DOWNLOADING_PRESETS = (
     "--spec-default",
 )
 
+LLAMA_SERVER_NOT_FOUND = (
+    "llama-server was not found on PATH; specify --llama-server or MINGTU_AI_LLAMA_SERVER"
+)
+
+
+def resolve_llama_server_path(
+    configured_path: Path | str | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    which: Callable[[str], str | None] | None = None,
+) -> Path | None:
+    """Choose an explicit executable, an environment override, or a PATH entry."""
+
+    env = os.environ if environ is None else environ
+    override = configured_path if configured_path is not None else env.get("MINGTU_AI_LLAMA_SERVER")
+    if override:
+        return Path(override).expanduser().absolute()
+
+    find_executable = which or partial(shutil.which, path=env.get("PATH", os.defpath))
+    executable = find_executable("llama-server") or find_executable("llama-server.exe")
+    return Path(executable).absolute() if executable else None
+
 
 class LlamaServerConfig(BaseModel):
     """Settings for the one llama-server process owned by this application."""
 
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
-    binary: Path = Path("/usr/bin/llama-server")
+    binary: Path | None = Field(default_factory=resolve_llama_server_path)
     model_path: Path | None = None
     mmproj_path: Path | None = None
     host: Literal["127.0.0.1"] = "127.0.0.1"
