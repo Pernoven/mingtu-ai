@@ -16,7 +16,7 @@ import time
 
 import httpx
 
-from mingtu_ai.config import LlamaServerConfig
+from mingtu_ai.config import LLAMA_SERVER_NOT_FOUND, LlamaServerConfig
 
 
 class RuntimeStartError(RuntimeError):
@@ -166,6 +166,8 @@ class LlamaServerRuntime:
     def command(self) -> tuple[str, ...]:
         """Return the fully constrained command without starting it."""
 
+        if self.config.binary is None:
+            raise RuntimeStartError(LLAMA_SERVER_NOT_FOUND)
         if self.config.model_path is None:
             raise RuntimeStartError("a local GGUF model_path is required")
         command = [
@@ -263,8 +265,11 @@ class LlamaServerRuntime:
             raise
 
     def _validate_local_files(self) -> None:
-        if not self.config.binary.is_file():
-            raise RuntimeStartError("configured llama-server binary does not exist")
+        binary = self.config.binary
+        if binary is None:
+            raise RuntimeStartError(LLAMA_SERVER_NOT_FOUND)
+        if not binary.is_file():
+            raise RuntimeStartError(f"configured llama-server binary does not exist: {binary}")
         if self.config.model_path is None or not self.config.model_path.is_file():
             raise RuntimeStartError("configured local GGUF model does not exist")
         if self.config.mmproj_path is not None and not self.config.mmproj_path.is_file():

@@ -180,7 +180,10 @@ class SmokeController(NativeUiController):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--screenshot", type=Path, default=Path("/tmp/mingtu-native-actions.png"))
+    parser.add_argument(
+        "--screenshot", type=Path,
+        default=Path(tempfile.gettempdir()) / "mingtu-native-actions.png",
+    )
     parser.add_argument("--model", type=Path)
     parser.add_argument("--mmproj", type=Path)
     args = parser.parse_args()

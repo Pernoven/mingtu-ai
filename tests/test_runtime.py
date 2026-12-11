@@ -80,7 +80,8 @@ class RuntimeTests(unittest.TestCase):
             LlamaServerConfig(extra_args=("--vision-gemma-4b-default",))
 
     def test_single_worker_uses_one_slot_and_auto_fit_by_default(self) -> None:
-        command = LlamaServerRuntime(LlamaServerConfig(model_path=Path("model.gguf"))).command
+        with tempfile.TemporaryDirectory() as directory:
+            command = LlamaServerRuntime(self._config(Path(directory))).command
         self.assertEqual(command[command.index("--n-gpu-layers") + 1], "auto")
         self.assertEqual(command[command.index("--parallel") + 1], "1")
         self.assertEqual(command[command.index("--fit") + 1], "on")
