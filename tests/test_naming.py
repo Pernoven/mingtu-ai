@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import errno
 import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -76,6 +77,7 @@ class RenameTests(unittest.TestCase):
             source.write_bytes(b"original")
 
             with (
+                patch("mingtu_ai.naming.files.sys.platform", "linux"),
                 patch("mingtu_ai.naming.files.ctypes.CDLL", return_value=SimpleNamespace()),
                 self.assertRaisesRegex(AtomicRenameUnavailableError, "unavailable"),
             ):
@@ -98,6 +100,7 @@ class RenameTests(unittest.TestCase):
                 libc = SimpleNamespace(renameat2=UnsupportedRenameAt2())
 
                 with (
+                    patch("mingtu_ai.naming.files.sys.platform", "linux"),
                     patch("mingtu_ai.naming.files.ctypes.CDLL", return_value=libc),
                     patch("mingtu_ai.naming.files.ctypes.get_errno", return_value=error_number),
                     self.assertRaisesRegex(AtomicRenameUnavailableError, "does not support"),
@@ -173,6 +176,99 @@ class RenameTests(unittest.TestCase):
 
             self.assertEqual(source.read_bytes(), b"unchanged")
             self.assertEqual(occupied.read_bytes(), b"occupied")
+
+
+class MacOSRenameTests(unittest.TestCase):
+    def _make_pair(self, root: Path) -> tuple[Path, Path]:
+        source = root / "source.txt"
+        target = root / "target.txt"
+        source.write_bytes(b"new")
+        return source, target
+
+    def test_missing_renameatx_np_fails_closed_without_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = self._make_pair(Path(directory))
+            with (
+                patch("mingtu_ai.naming.files.sys.platform", "darwin"),
+                patch("mingtu_ai.naming.files.ctypes.CDLL", return_value=SimpleNamespace()),
+                patch("mingtu_ai.naming.files.os.rename") as fallback_rename,
+                self.assertRaisesRegex(AtomicRenameUnavailableError, "unavailable"),
+            ):
+                rename_noreplace(source, target)
+
+            fallback_rename.assert_not_called()
+            self.assertEqual(source.read_bytes(), b"new")
+            self.assertFalse(target.exists())
+
+    def test_unsupported_filesystem_and_other_errors_never_fall_back(self) -> None:
+        cases = (
+            (errno.ENOTSUP, AtomicRenameUnavailableError),
+            (errno.EINVAL, OSError),
+            (errno.EBADF, OSError),
+            (errno.EEXIST, FileExistsError),
+        )
+        for error_number, expected in cases:
+            with self.subTest(error_number=error_number), tempfile.TemporaryDirectory() as directory:
+                source, target = self._make_pair(Path(directory))
+                libc = SimpleNamespace(renameatx_np=lambda *_args: -1)
+                with (
+                    patch("mingtu_ai.naming.files.sys.platform", "darwin"),
+                    patch("mingtu_ai.naming.files.ctypes.CDLL", return_value=libc),
+                    patch("mingtu_ai.naming.files.ctypes.get_errno", return_value=error_number),
+                    patch("mingtu_ai.naming.files.os.rename") as fallback_rename,
+                    self.assertRaises(expected),
+                ):
+                    rename_noreplace(source, target)
+
+                fallback_rename.assert_not_called()
+                self.assertEqual(source.read_bytes(), b"new")
+                self.assertFalse(target.exists())
+
+    def test_passes_darwin_at_fdcwd_and_rename_excl(self) -> None:
+        calls = []
+
+        def fake_renameatx_np(*args):
+            calls.append(args)
+            return 0
+
+        with (
+            patch("mingtu_ai.naming.files.sys.platform", "darwin"),
+            patch(
+                "mingtu_ai.naming.files.ctypes.CDLL",
+                return_value=SimpleNamespace(renameatx_np=fake_renameatx_np),
+            ),
+        ):
+            result = rename_noreplace("a.txt", "b.txt")
+
+        self.assertEqual(result, Path("b.txt"))
+        self.assertEqual(calls, [(-2, b"a.txt", -2, b"b.txt", 4)])
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs the real macOS renameatx_np")
+    def test_real_macos_rename_refuses_existing_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = self._make_pair(Path(directory))
+            target.write_bytes(b"old")
+
+            with self.assertRaises(FileExistsError):
+                rename_noreplace(source, target)
+
+            self.assertEqual(source.read_bytes(), b"new")
+            self.assertEqual(target.read_bytes(), b"old")
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs the real macOS renameatx_np")
+    def test_real_macos_rename_accepts_relative_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source, _target = self._make_pair(Path(directory))
+            previous = os.getcwd()
+            os.chdir(directory)
+            try:
+                result = rename_noreplace("source.txt", "renamed.txt")
+            finally:
+                os.chdir(previous)
+
+            self.assertEqual(result, Path("renamed.txt"))
+            self.assertFalse(source.exists())
+            self.assertEqual((Path(directory) / "renamed.txt").read_bytes(), b"new")
 
 
 class SuggestionContractTests(unittest.TestCase):
