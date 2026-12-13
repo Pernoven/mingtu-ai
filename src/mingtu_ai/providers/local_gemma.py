@@ -7,10 +7,10 @@ import mimetypes
 import os
 from pathlib import Path
 import stat
+import time
 from typing import Any
 
 import httpx
-from pydantic import ValidationError
 
 from mingtu_ai.config import ProviderConfig
 from mingtu_ai.adapters.models import AdapterError
@@ -26,6 +26,10 @@ class ProviderError(RuntimeError):
 
 class ProviderInputError(ProviderError):
     """The adapted local input is missing or unsafe to send."""
+
+
+class InvalidNamingResponse(ProviderError):
+    """No valid suggestion after the bounded model requests."""
 
 
 class LocalGemmaProvider:
@@ -47,29 +51,40 @@ class LocalGemmaProvider:
         """Return a validated suggestion; never rename or write ``item``."""
 
         payload = self._build_payload(item)
-        try:
-            with self.runtime.job():
-                response = self._client.post(
-                    f"{self.runtime.base_url}/v1/chat/completions",
-                    json=payload,
-                    timeout=self.config.request_timeout_seconds,
-                )
-                response.raise_for_status()
-        except ProviderError:
-            raise
-        except Exception as exc:
-            raise ProviderError("local Gemma request failed; the source file was not changed") from exc
+        timeout = self.config.request_timeout_seconds
+        # Reuse the same bytes, but prove listener ownership before each POST.
+        for attempt in (1, 2):
+            try:
+                with self.runtime.job():
+                    started = time.monotonic()
+                    try:
+                        response = self._client.post(
+                            f"{self.runtime.base_url}/v1/chat/completions",
+                            json=payload,
+                            timeout=timeout,
+                        )
+                    except (httpx.ConnectError, httpx.ConnectTimeout):
+                        # No request reached the server. Do not replay read/write timeouts.
+                        timeout -= time.monotonic() - started
+                        if attempt == 1 and timeout > 0:
+                            continue
+                        raise
+                    response.raise_for_status()
+            except Exception:
+                raise ProviderError("無法完成本機分析，請檢查模型與 llama-server。原檔未變更。") from None
 
-        try:
-            body = response.json()
-            content = body["choices"][0]["message"]["content"]
-            if not isinstance(content, str):
-                raise TypeError("assistant content must be a JSON string")
-            return NamingSuggestion.model_validate_json(content)
-        except (KeyError, IndexError, TypeError, ValueError, ValidationError) as exc:
-            raise ProviderError(
-                "local Gemma returned an invalid naming contract; the source file was not changed"
-            ) from exc
+            try:
+                content = response.json()["choices"][0]["message"]["content"]
+                if isinstance(content, str):
+                    return NamingSuggestion.model_validate_json(content)
+            except (KeyError, IndexError, TypeError, ValueError):
+                # Do not retain raw model output in errors or logs.
+                pass
+            timeout -= time.monotonic() - started
+            if timeout <= 0:
+                break
+
+        raise InvalidNamingResponse("模型未提供有效檔名，原檔未變更。可稍後用 --once 重新分析。")
 
     def _build_payload(self, item: AnalysisInput) -> dict[str, Any]:
         if len(item.image_paths) > self.config.max_images:

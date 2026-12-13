@@ -64,6 +64,14 @@ class QueueTask(Generic[ResultT]):
     finished_at: float | None = None
     result: ResultT | None = None
     error: str | None = None
+    error_type: type[BaseException] | None = None
+
+    def fail(self, error: BaseException) -> None:
+        """Keep the cause category without retaining tracebacks or input data."""
+        self.error_type = type(error)
+        message = str(error).strip()
+        self.error = f"{self.error_type.__name__}: {message}" if message else self.error_type.__name__
+        self.transition(TaskState.FAILED)
 
     def transition(self, new_state: TaskState, *, now: float | None = None) -> None:
         """Move the task to ``new_state`` and record lifecycle timestamps."""
@@ -152,13 +160,12 @@ class SingleWorkerQueue(Generic[RuntimeT, ResultT]):
                 raise RuntimeError("queue is stopping")
             self._tasks[task.id] = task
             if len(self._pending) >= self._max_pending_tasks:
-                task.error = self._describe_error(
+                task.fail(
                     QueueCapacityError(
                         "pending task capacity "
                         f"{self._max_pending_tasks} reached; submission rejected"
                     )
                 )
-                task.transition(TaskState.FAILED)
                 self._remember_terminal_locked(task)
             else:
                 self._pending.append(task)
@@ -341,8 +348,7 @@ class SingleWorkerQueue(Generic[RuntimeT, ResultT]):
             result = self._handler(task.path, runtime) if handler is None else handler(task, runtime)
         except Exception as error:
             with self._condition:
-                task.error = self._describe_error(error)
-                task.transition(TaskState.FAILED)
+                task.fail(error)
                 self._remember_terminal_locked(task)
                 self._condition.notify_all()
         else:
@@ -358,19 +364,13 @@ class SingleWorkerQueue(Generic[RuntimeT, ResultT]):
         with self._condition:
             while self._pending:
                 task = self._pending.popleft()
-                task.error = self._describe_error(error)
-                task.transition(TaskState.FAILED)
+                task.fail(error)
                 self._remember_terminal_locked(task)
                 failed.append(task)
             self._condition.notify_all()
         for task in failed:
             self._emit(task)
         return failed
-
-    @staticmethod
-    def _describe_error(error: BaseException) -> str:
-        message = str(error).strip()
-        return f"{type(error).__name__}: {message}" if message else type(error).__name__
 
     def _remember_terminal_locked(self, task: QueueTask[ResultT]) -> None:
         """Retain only the configured number of most recent terminal tasks."""
