@@ -43,10 +43,12 @@ class DiagnosticsTests(unittest.TestCase):
             model.write_bytes(b"GGUF")
             mmproj = root / "mmproj.gguf"
             mmproj.write_bytes(b"GGUF")
+            llama_server = root / "llama-server"
+            llama_server.touch(mode=0o700)
             system = FakeSystem(
                 paths={
                     "nvidia-smi": "/usr/bin/nvidia-smi",
-                    "llama-server": "/usr/bin/llama-server",
+                    "llama-server": str(llama_server),
                     "notify-send": "/usr/bin/notify-send",
                     "qdbus6": "/usr/bin/qdbus6",
                     "ffmpeg": "/usr/bin/ffmpeg",

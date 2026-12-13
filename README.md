@@ -2,21 +2,25 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13-blue.svg)](https://www.python.org/)
-[![Platform Support](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-brightgreen.svg)](#)
+[![Platform](https://img.shields.io/badge/Platform-Linux-brightgreen.svg)](#platform-status)
 [![CI Status](https://github.com/Pernoven/mingtu-ai/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
 > Instant, local-first AI file auto-naming assistant powered by Gemma 4 & llama.cpp.
 
 English | [繁體中文說明](README.zh-TW.md)
 
-**Mingtu AI** is a cross-platform (Linux, Windows, macOS) local-first AI file naming daemon. It watches your designated directories (e.g., `Downloads` or `Screenshots`), extracts local content (images, PDFs, text, video frames), dynamically spawns a local `llama-server` on demand, generates structured AI filename suggestions, and presents desktop notifications or native GUI cards for single-click rename and undo.
+**Mingtu AI** is a local AI file naming assistant for Linux. It watches a directory for new files and uses a local model to suggest searchable names. You can accept, edit, or ignore each suggestion, and undo an accepted rename from the history.
+
+## Platform Status
+
+The resident workflow has been exercised on CachyOS with KDE Plasma 6. Once a suggestion is ready, the KDE desktop UI and actionable notifications can apply it with your approval. Windows and macOS are planned targets for the same Python application. Their resident watcher, file processing, and rename and undo workflows still need end-to-end validation. [Linux validation results](docs/validation/resident/validation.md)
 
 ---
 
 ## 💡 How It Works
 
 ```text
-File Created (inotify / Windows DirectoryWatcher / macOS Watcher)
+New file in a Linux watch directory (inotify)
   │
   ├──► Stability Check & Single-Worker Queue (Deduplication)
   │
@@ -33,68 +37,64 @@ File Created (inotify / Windows DirectoryWatcher / macOS Watcher)
 
 ## ✨ Key Features
 
-- 🔒 **100% Local & Private**: No cloud API keys, no network upload. All inference runs locally via GGUF models.
-- ⚡ **On-Demand Lifecycle**: `llama-server` is only spawned when files arrive and automatically shuts down after processing to free VRAM.
-- 💻 **Cross-Platform**: Full support for **Linux** (KDE Plasma 6 / Desktop Notifications / inotify), **Windows** (PowerShell / CMD / WinNotifications / DirectoryWatcher), and **macOS** (Apple Silicon / Intel / FSEvents Polling).
-- 🛡️ **Atomic & Non-Destructive**: Safe ledger-first renaming (`renameat2` RENAME_NOREPLACE on Linux, `os.rename` no-clobber check on Windows, `renameatx_np` RENAME_EXCL on macOS) with instant Undo history.
-- 📊 **Multi-Format Support**: Images (PNG/JPEG/WebP), PDF text & thumbnails, Code/TXT/Markdown, Video keyframes via FFmpeg, and ZIP metadata.
+- 🔒 **Local Inference**. Files are processed on your machine using a GGUF model.
+- ⚡ **On-Demand Inference**. The app starts `llama-server` when it needs to analyze a file and shuts it down after processing.
+- 🛡️ **Atomic Renames on Linux**. The app records changes in SQLite and uses `renameat2(RENAME_NOREPLACE)` to protect existing files during rename and undo.
+- 📊 **Multiple File Formats**. The app can use images, PDF previews, text, video keyframes, and archive metadata.
 
 ---
 
-## 🚀 Quick Start (Local Development)
+## Linux Quick Start
 
-### 1. Prerequisites
+### Python 3.13 environment
 
-- **Python**: `>=3.13,<3.14`
-- **Dependencies**: `httpx`, `pydantic`
-- **Local Model**: GGUF Vision-Language Model (e.g., `google/gemma-4-E2B-it-qat-q4_0-gguf`)
+From the repository root, use Python 3.13 with `httpx` and `pydantic` installed. The source checkout runs in the terminal without building Qt.
 
-### 2. Setup
-
-#### Linux / macOS
-```bash
-git clone https://github.com/Pernoven/mingtu-ai.git
-cd mingtu-ai
-
-export PYTHONPATH="$PWD/src"
-python -m unittest discover -s tests -v
-
-# (Optional) Build native Qt 6 desktop UI extension
-python scripts/build_native_ui.py
+```sh
+python --version
+env PYTHONPATH=src python -m mingtu_ai --help
+env PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-#### Windows (PowerShell)
-```powershell
-git clone https://github.com/Pernoven/mingtu-ai.git
-cd mingtu-ai
+If you need the Python dependencies, run the following in your Python 3.13 environment. This command downloads packages.
 
-$env:PYTHONPATH = "$PWD\src"
-python -m unittest discover -s tests -v
-
-# (Optional) Build native Qt 6 desktop UI extension
-python scripts\build_native_ui.py
+```sh
+python -m pip install 'httpx>=0.28,<1' 'pydantic>=2.12,<3'
 ```
 
-### 3. Run AI File Renaming Daemon
+### Try one generated text file
 
-Set your GGUF model path and run the watcher daemon:
+Use an existing `llama-server` and a compatible local GGUF model. Replace the example model path with your own. For screenshots, pass the matching projector with `--mmproj` when the model requires it. [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [Google's Gemma GGUF files](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf)
 
-**Linux / macOS (Bash / Fish)**:
-```bash
-export MINGTU_AI_MODEL="/path/to/gemma-4-E2B-it-Q4_0.gguf"
-python -m mingtu_ai.cli --watch ~/Pictures/Screenshots
+In Fish, create a temporary watch directory and an example file with an uninformative name.
+
+```fish
+set -l demo_dir (mktemp -d)
+mkdir "$demo_dir/watch"
+printf '%s\n' 'Python class project meeting notes' 'Agenda: file watching, rename preview, and undo.' > "$demo_dir/watch/notes.txt"
+set -x MINGTU_AI_MODEL "/path/to/model.gguf"
+
+env PYTHONPATH=src python -m mingtu_ai --doctor --watch "$demo_dir/watch"
+env PYTHONPATH=src python -m mingtu_ai --once "$demo_dir/watch/notes.txt" \
+    --watch "$demo_dir/watch" --history-db "$demo_dir/history.sqlite3" --json
 ```
 
-**Windows (PowerShell)**:
-```powershell
-$env:MINGTU_AI_MODEL = "C:\path\to\gemma-4-E2B-it-Q4_0.gguf"
-python -m mingtu_ai.cli --watch "C:\Users\YourName\Pictures\Screenshots"
+In Bash, create the variable with `demo_dir=$(mktemp -d)` and set the model with `export MINGTU_AI_MODEL="/path/to/model.gguf"`. A successful run prints JSON with `suggested_filename`, for example `Python_Project_Meeting_Notes.txt`. The exact suggestion depends on the model. The command records the suggestion in SQLite and leaves the file named `notes.txt`.
+
+`llama-server` is found in this order: `--llama-server /path/to/llama-server`, `MINGTU_AI_LLAMA_SERVER`, then `PATH`. The CLI, doctor, and benchmark use the same order.
+
+### Watch for new files
+
+```fish
+env PYTHONPATH=src python -m mingtu_ai --headless \
+    --watch "$demo_dir/watch" --history-db "$demo_dir/history.sqlite3"
 ```
 
-**Single-File Demo Mode**:
-```bash
-python -m mingtu_ai.cli --once /path/to/sample_screenshot.png
-```
+Once the watcher starts, copy a new file into the watch directory. Press Ctrl+C to stop. The watcher handles direct child files and skips hidden files, incomplete downloads, and symlinks. To use the KDE window and tray, build the optional extension with `python scripts/build_native_ui.py` using the same Python 3.13 environment, then omit `--headless`. [Operations and troubleshooting](docs/operations.md)
+
+The Fish launcher `./run` accepts the same options, reads your model settings, and limits resident mode to one instance.
+
+For a Python project demonstration, start with `--course` in place of `--headless`. The terminal shows pending suggestions, takes your confirmation, and lets you undo a rename from SQLite history. [Python project walkthrough (Traditional Chinese)](docs/python-course.md)
 
 ---
 
@@ -104,9 +104,10 @@ python -m mingtu_ai.cli --once /path/to/sample_screenshot.png
 mingtu-ai                         # Watch default system Pictures/Screenshots directory
 mingtu-ai --watch DIR            # Watch custom directory (can be passed multiple times)
 mingtu-ai --once FILE            # Analyze a single file instantly
+mingtu-ai --course --watch DIR   # Watch, review, rename, and undo in the terminal
 mingtu-ai --batch DIR --dry-run   # Preview batch folder renaming without modifying files
 mingtu-ai --batch DIR -y         # One-click batch rename folder (--preset photo_date)
-mingtu-ai --doctor               # Run 8-point system diagnostic (GPU, Ports, Models, UI)
+mingtu-ai --doctor               # Check the GPU, model, local port, and desktop tools
 mingtu-ai --doctor --json        # Output diagnostic results as JSON
 mingtu-ai --resolve-ollama MODEL # Resolve GGUF blob path from local Ollama model reference
 mingtu-ai --headless             # Run daemon in headless terminal mode
@@ -121,8 +122,8 @@ For KDE login startup, run `python scripts/install-autostart.py --model /path/to
 
 - **No LAN Exposure**: `llama-server` is explicitly bound to `127.0.0.1:3001` only.
 - **Port Safety**: If port `3001` is occupied by another process, Mingtu AI logs an error without killing external processes.
-- **Explicit Renaming**: AI suggestions will **never** rename files automatically without user consent.
-- **No Overwriting**: Rename operations will fail closed if target path already exists.
+- **Explicit Renaming**. The resident assistant asks you before applying a suggestion.
+- **No Overwriting on Linux**. Rename and undo preserve existing files. When a suggested name is taken, rename tries a numbered name.
 
 For threat model details, see [Privacy & Threat Model](docs/privacy-and-threat-model.md).
 

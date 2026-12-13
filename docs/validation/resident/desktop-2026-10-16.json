@@ -8,13 +8,13 @@
   "cpu_percent_one_core_6s": 0.5,
   "configured_inotify_watches": [
     {
-      "directory": "/home/knox/下載",
+      "directory": "$HOME/下載",
       "fd": "16",
       "watch_id": "2",
       "mask": "40000c8"
     },
     {
-      "directory": "/home/knox/圖片/螢幕截圖",
+      "directory": "$HOME/圖片/螢幕截圖",
       "fd": "16",
       "watch_id": "1",
       "mask": "40000c8"

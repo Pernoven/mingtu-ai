@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 from typing import Any
 
+from mingtu_ai.config import resolve_llama_server_path
 from mingtu_ai.notifications import has_desktop_session
 
 
@@ -156,17 +157,17 @@ import sys
 def check_llama_server(
     *,
     runner: CommandRunner,
-    which: Which,
+    which: Which | None = None,
     configured_path: Path | str | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> CheckResult:
-    executable = (
-        os.fspath(Path(configured_path).expanduser())
-        if configured_path is not None
-        else (which("llama-server") or which("llama-server.exe"))
-    )
-    if not executable:
-        return CheckResult("llama-server", CheckStatus.FAIL, "PATH 中找不到 llama-server")
-    executable_path = Path(executable)
+    executable_path = resolve_llama_server_path(configured_path, environ=environ, which=which)
+    if executable_path is None:
+        return CheckResult(
+            "llama-server", CheckStatus.FAIL,
+            "PATH 中找不到 llama-server，請使用 --llama-server 或 MINGTU_AI_LLAMA_SERVER 指定路徑",
+        )
+    executable = os.fspath(executable_path)
     if not executable_path.is_file() or (os.name == "posix" and not os.access(executable_path, os.X_OK)):
         return CheckResult(
             "llama-server",
@@ -457,20 +458,23 @@ def run_doctor(
     host: str = "127.0.0.1",
     port: int = 3001,
     runner: CommandRunner = _run_command,
-    which: Which = shutil.which,
+    which: Which | None = None,
     environ: Mapping[str, str] | None = None,
     port_probe: PortProbe = _probe_port,
 ) -> DoctorReport:
     env = os.environ if environ is None else environ
+    find_tool = which or shutil.which
     checks = [
-        check_gpu(runner=runner, which=which),
-        check_llama_server(runner=runner, which=which, configured_path=llama_server_path),
+        check_gpu(runner=runner, which=find_tool),
+        check_llama_server(
+            runner=runner, which=which, configured_path=llama_server_path, environ=env,
+        ),
         check_model(model_path),
-        check_notifications(runner=runner, which=which, environ=env),
+        check_notifications(runner=runner, which=find_tool, environ=env),
         check_port(host=host, port=port, probe=port_probe),
     ]
     if mmproj_path is not None:
         checks.insert(3, check_mmproj(mmproj_path))
     checks.extend(check_watch_directory(path) for path in watch_directories)
-    checks.append(check_ffmpeg(runner=runner, which=which))
+    checks.append(check_ffmpeg(runner=runner, which=find_tool))
     return DoctorReport(tuple(checks))

@@ -2,19 +2,19 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13-blue.svg)](https://www.python.org/)
-[![Platform Support](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-brightgreen.svg)](#)
+[![平台](https://img.shields.io/badge/Platform-Linux-brightgreen.svg)](#目前狀態)
 [![CI Status](https://github.com/Pernoven/mingtu-ai/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
 > 在檔案誕生的那一刻，用你自己電腦裡的 AI 讀懂它，再給它一個以後找得到的名字。
 
 [English README](README.md) | 繁體中文說明
 
-命圖 AI 是支援 **Linux (CachyOS/Arch/KDE)**、**Windows** 與 **macOS (Apple Silicon / Intel)** 的跨平台本地檔案命名助手。它監控新檔案，在本機擷取受限內容，按需啟動 `llama-server`，產生檔名建議，再由使用者透過桌面通知／主視窗決定是否改名。
+命圖 AI 是在 Linux 上執行的本地檔案命名助手。它監控新檔案，按需啟動本機模型產生檔名建議，再由使用者決定要接受、修改後接受或忽略。改名後也可以從歷史紀錄復原。
 
 ## 工作流程示意
 
 ```text
-檔案誕生 (inotify / Windows DirectoryWatcher / macOS Watcher)
+Linux 資料夾收到新檔案（inotify）
   │
   ├──► 穩定性偵測與單一佇列 (Single Worker Queue)
   │
@@ -29,88 +29,59 @@
 
 ## 目前狀態
 
-這是 V2 開發中版本，不是已驗證的一般使用者發行版。
+目前是開發版，常駐流程已在 CachyOS 與 KDE Plasma 6 實測。Linux 上可以使用終端、Qt 視窗或 KDE 桌面通知。Windows 和 macOS 是同一套 Python 應用的後續支援目標，常駐監控、檔案處理及改名復原仍待完整驗收。 [Linux 常駐驗證紀錄](docs/validation/resident/validation.md)
 
-- **跨平台適配層 (Platform Abstraction Layer)**：CLI、跨平台監控引擎（Linux `inotify` / Windows & macOS `PolledWatcher`）、單 worker 佇列、本地 adapters、llama.cpp 生命週期、系統通知降級、SQLite 歷史、安全改名／復原與 `--doctor` 已實作。程式自己的 accept / undo 移動會以監控 cookie、來源／目的路徑與檔案 identity 精確關聯，不會把改名後的檔案當新檔重複分析。
-- `--resolve-ollama` 可透過 Ollama 官方 CLI 唯讀檢查模型 reference 對應的本機 GGUF blob；它不會複製模型、修改權限或下載資料。
-- 沒有附帶模型權重；未指定可讀的 GGUF 模型時，推論不會成功。
-- 已用真實 Gemma 4 E2B GGUF + mmproj 完成一個可重建的 public synthetic 圖片 smoke：冷啟動 2,846.233 ms、推論 1,448.970 ms、關閉 364.591 ms；GPU 記憶體由 41 MiB 基線升至 3,134 MiB，結束後回到 41 MiB，owned child 已退出且 `3001` 已釋放。這是開發機的單次管線實測，不是效能或硬體需求承諾。
-- 本地 provider 的 strict output 使用 Chat Completions `response_format.json_schema` 完整 envelope；`--doctor --mmproj PATH` 也會檢查 projector 的一般檔案、可讀與 `GGUF` 檔頭條件。
-- 上述 smoke 只證明單一合成圖片的 multimodal 管線、格式合約與資源釋放。廣泛真實截圖、OCR、中英混合、專有名詞保留與檔名搜尋品質仍未驗證。
-- 原生 Qt 6 CPython extension、系統匣、主視窗與暫停／恢復已實作。主視窗會列出本次執行中的待決建議，可接受、修改後接受或忽略；歷史視窗列出最近 100 筆事件，符合資格的改名可選列復原。設定視窗仍是唯讀狀態摘要。
-- production accept / undo 使用 ledger-first 的平台安全不覆蓋改名（Linux `renameat2(RENAME_NOREPLACE)`、Windows `os.rename` 防蓋檔、macOS `renameatx_np(RENAME_EXCL)`），不以 hard-link+unlink 實作；若 host 缺少相應 API，會 fail closed。若 atomic move 後的 identity postcheck 發現 source 在 syscall 前後被取代，會以 `RenameRecoveryRequiredError` 保留路徑並標記需人工復原。SQLite 在完全無法寫入、尚未建立新 ledger 時仍可能沒有新 event。
-- 實際桌面 session 已驗證原生 UI 與通知 callbacks 的閉環操作。同一個 host 的 `--doctor` 檢查可協助釐清 GPU、工具、模型、projector、通知、`3001` 與測試目錄條件。
-- 預設 daemon 在有桌面 session 時嘗試原生 UI；缺少 ABI 相符的 extension 或桌面 session 時會清楚降級為 headless。`--headless` 可強制終端模式。
-- `packaging/` 內的 service / autostart 都是待審查資產，不會自動安裝或啟用。
+## Linux 快速開始
 
-## 15 分鐘本機開發路徑（不下載）
+### 準備 Python 3.13
 
-下列路徑只使用機器上已有的 Python 與工具，不會執行 `pacman`、`pip install`、模型下載、service enable 或任何網路請求。
+在專案根目錄執行下列指令。終端模式只需要 Python 3.13 及已安裝的 `httpx`、`pydantic`。
 
-### Linux / macOS
-```bash
-cd /path/to/命圖AI
-
+```sh
 python --version
-python -c 'import httpx, pydantic; print(httpx.__version__, pydantic.__version__)'
-
-export PYTHONPATH="$PWD/src"
-python -m unittest discover -s tests -v
-python scripts/build_native_ui.py
+env PYTHONPATH=src python -m mingtu_ai --help
+env PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-### Windows (PowerShell)
-```powershell
-cd \path\to\命圖AI
+若缺少 Python 依賴，請在自己的 Python 3.13 環境執行以下下載指令。
 
-python --version
-python -c "import httpx, pydantic; print(httpx.__version__, pydantic.__version__)"
-
-$env:PYTHONPATH = "$PWD\src"
-python -m unittest discover -s tests -v
-python scripts\build_native_ui.py
+```sh
+python -m pip install 'httpx>=0.28,<1' 'pydantic>=2.12,<3'
 ```
 
-要跑真實推論，必須先準備本地模型：
+### 用合成文字檔試跑
 
-* **Linux (Fish Shell)**:
-  ```fish
-  set -x MINGTU_AI_MODEL /path/to/gemma-4-E2B-it-Q4_0.gguf
-  ./scripts/dev-run.fish --watch /path/to/Screenshots
-  ```
-* **Windows (PowerShell)**:
-  ```powershell
-  $env:MINGTU_AI_MODEL = "C:\path\to\gemma-4-E2B-it-Q4_0.gguf"
-  .\scripts\dev-run.ps1 --watch "C:\path\to\Screenshots"
-  ```
-* **Windows (CMD)**:
-  ```cmd
-  set MINGTU_AI_MODEL=C:\path\to\gemma-4-E2B-it-Q4_0.gguf
-  .\scripts\dev-run.cmd --watch "C:\path\to\Screenshots"
-  ```
+準備已安裝的 `llama-server` 和相容的本機 GGUF 模型，把範例的模型路徑換成自己的路徑。分析截圖時，若模型需要 projector，可另外傳入 `--mmproj`。 [llama.cpp 官方伺服器文件](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [Google 官方 Gemma GGUF](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf)
 
-若不傳 `--watch`，程式會安全讀取作業系統預設圖片目錄（Linux XDG Pictures / Windows Pictures / macOS Pictures），不會 source shell 設定檔。
+用 Fish 建立暫存資料夾和一個名稱簡單的測試檔。
 
-### Python 版本界線
+```fish
+set -l demo_dir (mktemp -d)
+mkdir "$demo_dir/watch"
+printf '%s\n' 'Python 專題會議紀錄' '議程：資料夾監控、改名預覽與復原。' > "$demo_dir/watch/notes.txt"
+set -x MINGTU_AI_MODEL "/path/to/model.gguf"
 
-`pyproject.toml` 目前明確要求 Python `>=3.13,<3.14`。
-
-## 需要下載時（必須由使用者本人執行）
-
-### Python 3.13 environment
-
-建議使用獨立 Python 3.13 environment。以下指令會從 Python package index 解析與下載依賴：
-
-```bash
-python -m pip install -e .
+env PYTHONPATH=src python -m mingtu_ai --doctor --watch "$demo_dir/watch"
+env PYTHONPATH=src python -m mingtu_ai --once "$demo_dir/watch/notes.txt" \
+    --watch "$demo_dir/watch" --history-db "$demo_dir/history.sqlite3" --json
 ```
 
-### Gemma 模型
+Bash 用 `demo_dir=$(mktemp -d)` 建立變數，並用 `export MINGTU_AI_MODEL="/path/to/model.gguf"` 設定模型。成功時會印出含有 `suggested_filename` 的 JSON，例如 `Python_專題會議紀錄.txt`，實際名稱由模型決定。建議會寫入 SQLite，原檔依然叫 `notes.txt`。
 
-候選模型為 Google 官方 `google/gemma-4-E2B-it-qat-q4_0-gguf`。
+主程式、診斷和 benchmark 都依同一順序尋找 `llama-server`：先用 `--llama-server /path/to/llama-server`，再讀 `MINGTU_AI_LLAMA_SERVER`，最後搜尋 `PATH`。
 
-- [Google Gemma 官方入門](https://ai.google.dev/gemma/docs/get_started)
-- [Google 官方 QAT Q4_0 GGUF repository](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf)
+### 開始監控新檔案
+
+```fish
+env PYTHONPATH=src python -m mingtu_ai --headless \
+    --watch "$demo_dir/watch" --history-db "$demo_dir/history.sqlite3"
+```
+
+啟動後再複製一個新檔案進監控資料夾，按 Ctrl+C 結束。監控涵蓋該資料夾的直屬檔案，會略過隱藏檔、下載中的暫存檔及符號連結。若要在 KDE 用視窗操作改名和復原，先以同一個 Python 3.13 執行 `python scripts/build_native_ui.py`，再移除啟動指令的 `--headless`。 [運行與故障排除](docs/operations.md)
+
+用 Fish 啟動也可以把 `env PYTHONPATH=src python -m mingtu_ai` 換成 `./run`。它接受相同參數，沿用你的模型設定，並限制只能啟動一個常駐監視器。
+
+Python 專題展示可用 `--course` 取代 `--headless`。在終端就能查看建議、確認改名，再從 SQLite 歷史復原。 [專題操作與程式碼導讀](docs/python-course.md)
 
 ## CLI
 
@@ -118,6 +89,7 @@ python -m pip install -e .
 mingtu-ai                         # 以預設圖片目錄常駐監控
 mingtu-ai --watch DIR            # 指定監控目錄，可重複
 mingtu-ai --once FILE            # 單檔分析與現場 demo 備援
+mingtu-ai --course --watch DIR   # 在終端監控、查看建議、改名及復原
 mingtu-ai --batch DIR --dry-run   # 資料夾批次預覽（不寫入檔案）
 mingtu-ai --batch DIR -y         # 資料夾一鍵批次改名（可加 --preset photo_date）
 mingtu-ai --doctor               # 診斷 GPU、模型、桌面通知、連接埠與工具
@@ -136,7 +108,7 @@ KDE 登入後自動啟動：以目前可用的 Python 3.13 執行 `python script
 - `localhost:3000` 是使用者預留服務；命圖 AI 永遠不使用、停止或清理它。
 - `3001` 被占用時只報錯，不根據名稱、PID 或連接埠終止他人行程。
 - 只終止命圖 AI 自己建立且持有 handle 的 model 子行程。
-- AI 建議不會自動改名；接受與復原都不覆寫現有檔案。
+- 常駐模式需要使用者確認才會改名。Linux 上的改名與復原會保護既有檔案，建議檔名被占用時會嘗試加上編號。
 - 預設不上傳檔案內容，不需 API key，也沒有雲端 fallback。
 
 更完整的資料處理與攻擊面請看 [隱私與威脅模型](docs/privacy-and-threat-model.md)。
@@ -159,21 +131,13 @@ KDE 登入後自動啟動：以目前可用的 Python 3.13 執行 `python script
 ## 架構
 
 ```text
-Watcher (inotify / Windows / macOS) -> stable/dedupe policy -> single worker queue
+Linux watcher (inotify) -> stable/dedupe policy -> single worker queue
        -> bounded local adapter -> on-demand llama-server :3001
        -> strict NamingSuggestion JSON -> Desktop notification / Qt UI
        -> accept/edit/ignore -> safe rename + SQLite history -> undo
 ```
 
 細節見 [架構說明](docs/architecture.md)。
-
-## 測試
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-目前自動測試共 **209+ tests 通過**。
 
 ## 文件索引
 

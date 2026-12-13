@@ -119,15 +119,16 @@ class WindowsDiagnosticsTests(unittest.TestCase):
         mock_runner.return_value.stdout = "version 1.0.0"
         mock_runner.return_value.stderr = ""
 
-        def mock_which(name: str) -> str | None:
-            if name == "llama-server.exe":
-                return "C:\\llama-server.exe"
-            return None
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "llama-server.exe"
+            executable.touch(mode=0o700)
 
-        with patch("os.name", "nt"), patch("pathlib.Path.is_file", return_value=True):
-            result = check_llama_server(runner=mock_runner, which=mock_which)
+            def mock_which(name: str) -> str | None:
+                return str(executable) if name == executable.name else None
+
+            result = check_llama_server(runner=mock_runner, which=mock_which, environ={})
             self.assertEqual(result.status.value, "pass")
-            self.assertEqual(result.details.get("path"), "C:\\llama-server.exe")
+            self.assertEqual(result.details.get("path"), str(executable))
 
     def test_check_notifications_warns_on_windows(self) -> None:
         mock_runner = MagicMock()

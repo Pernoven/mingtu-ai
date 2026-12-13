@@ -12,6 +12,8 @@ from typing import Sequence, TextIO
 
 from mingtu_ai import AppConfig, LlamaServerConfig, __version__
 from mingtu_ai.app import ApplicationCoordinator, ProcessingError
+from mingtu_ai.config import resolve_llama_server_path
+from mingtu_ai.course import CourseNotificationBackend, run_course_console
 from mingtu_ai.desktop_paths import (
     home_directory,
     load_user_watch_directories,
@@ -66,6 +68,7 @@ def build_parser(
     mode.add_argument("--once", metavar="FILE", type=Path, help="分析一個檔案後結束")
     mode.add_argument("--batch", "--batch-dir", metavar="DIR", type=Path, help="批次重命名指定資料夾內的所有檔案")
     mode.add_argument("--doctor", action="store_true", help="檢查本地執行環境")
+    mode.add_argument("--course", action="store_true", help="在終端展示監控、改名確認與復原")
     mode.add_argument(
         "--resolve-ollama",
         metavar="MODEL",
@@ -100,8 +103,7 @@ def build_parser(
     parser.add_argument(
         "--llama-server",
         type=Path,
-        default=Path(environ.get("MINGTU_AI_LLAMA_SERVER", "/usr/bin/llama-server")),
-        help="llama-server 可執行檔",
+        help="llama-server 可執行檔（預設讀取 MINGTU_AI_LLAMA_SERVER 或搜尋 PATH）",
     )
     parser.add_argument(
         "--watch",
@@ -128,10 +130,12 @@ def build_parser(
     return parser
 
 
-def _config_from_args(args: argparse.Namespace) -> AppConfig:
+def _config_from_args(
+    args: argparse.Namespace, environ: dict[str, str] | os._Environ[str],
+) -> AppConfig:
     return AppConfig(
         llama=LlamaServerConfig(
-            binary=args.llama_server.expanduser().absolute(),
+            binary=resolve_llama_server_path(args.llama_server, environ=environ),
             model_path=args.model.expanduser().absolute() if args.model else None,
             mmproj_path=args.mmproj.expanduser().absolute() if args.mmproj else None,
         )
@@ -172,21 +176,23 @@ def create_coordinator(
     args: argparse.Namespace,
     *,
     environ: dict[str, str] | os._Environ[str] = os.environ,
+    notifications: NotificationService | None = None,
 ) -> ApplicationCoordinator:
     watch_directories = _watch_directories(args, environ)
     history_path = _history_path(args, environ)
     _validate_history_location(history_path, watch_directories)
     return ApplicationCoordinator(
-        config=_config_from_args(args),
+        config=_config_from_args(args, environ),
         watch_directories=watch_directories,
         history=HistoryStore(history_path),
-        notifications=NotificationService(),
+        notifications=notifications or NotificationService(),
     )
 
 
 def main(
     argv: Sequence[str] | None = None,
     *,
+    stdin: TextIO | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
     environ: dict[str, str] | os._Environ[str] = os.environ,
@@ -233,6 +239,14 @@ def main(
         with ExitStack() as stack:
             if args.single_instance and not (args.once or args.batch):
                 stack.enter_context(resident_lock(environ))
+            if args.course:
+                notifications = NotificationService(CourseNotificationBackend(out))
+                coordinator = stack.enter_context(
+                    create_coordinator(args, environ=environ, notifications=notifications)
+                )
+                run_course_console(coordinator, stdin=stdin or sys.stdin, stdout=out)
+                return 0
+
             coordinator = stack.enter_context(create_coordinator(args, environ=environ))
             if args.once is not None:
                 proposal = coordinator.analyze_once(args.once)

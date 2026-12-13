@@ -349,7 +349,13 @@ class ApplicationCoordinator:
             self.notifications.notify_batch_restored(len(undone))
         return undone
 
-    def run_forever(self, stop_event: threading.Event | None = None) -> None:
+    def run_forever(
+        self,
+        stop_event: threading.Event | None = None,
+        *,
+        on_ready: Callable[[], None] | None = None,
+    ) -> None:
+        """Queue watched files and signal readiness after registration."""
         if not self.watch_directories:
             raise ValueError("常駐監控至少需要一個目錄")
         stopper = stop_event or threading.Event()
@@ -358,6 +364,8 @@ class ApplicationCoordinator:
             with self._monitor_factory(self.watch_directories) as monitor:
                 self._active_monitor = monitor
                 try:
+                    if on_ready is not None:
+                        on_ready()
                     while not stopper.is_set():
                         try:
                             paths = monitor.poll(timeout=0.5)
