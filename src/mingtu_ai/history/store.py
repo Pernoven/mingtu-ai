@@ -121,6 +121,16 @@ def _source_identity(path: Path) -> tuple[int, int, int, int]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
+def _recorded_file_identity(metadata: Mapping[str, Any]) -> tuple[int, ...] | None:
+    values = metadata.get("target_identity")
+    # Older history entries recorded only the device and inode.
+    if isinstance(values, list) and len(values) in (2, 4) and all(
+        isinstance(value, int) for value in values
+    ):
+        return tuple(values)
+    return None
+
+
 def _restrict_permissions(
     path: Path,
     maximum_mode: int,
@@ -217,7 +227,7 @@ def safe_move_no_replace(source: Path | str, target: Path | str) -> Path:
         raise ValueError("source and target are identical")
     identity = _source_identity(source_path)
     rename_noreplace(source_path, target_path)
-    if HistoryStore._regular_file_identity_or_none(target_path) != list(identity[:2]):
+    if HistoryStore._regular_file_identity_or_none(target_path) != identity:
         raise RenameRecoveryRequiredError(
             source_path,
             target_path,
@@ -438,7 +448,7 @@ class HistoryStore:
             target = _candidate_path(source, filename, index)
             meta = {
                 "collision_index": index,
-                "target_identity": list(identity[:2]),
+                "target_identity": list(identity),
                 "move_strategy": "renameat2_noreplace",
             }
             if batch_id:
@@ -475,7 +485,7 @@ class HistoryStore:
         else:
             raise RuntimeError("could not find an available filename")
 
-        if self._regular_file_identity_or_none(target) != list(identity[:2]):
+        if self._regular_file_identity_or_none(target) != identity:
             recovery_error = RenameRecoveryRequiredError(
                 source,
                 target,
@@ -517,12 +527,8 @@ class HistoryStore:
 
         current = rename_event.target_path
         original = rename_event.source_path
-        recorded_identity = rename_event.metadata.get("target_identity")
-        if not (
-            isinstance(recorded_identity, list)
-            and len(recorded_identity) == 2
-            and all(isinstance(value, int) for value in recorded_identity)
-        ):
+        recorded_identity = _recorded_file_identity(rename_event.metadata)
+        if recorded_identity is None:
             raise ValueError("rename event has no valid target identity")
         event_id = self._insert(
             EventType.UNDO,
@@ -532,18 +538,18 @@ class HistoryStore:
             parent_event_id=rename_event_id,
             metadata={
                 "move_strategy": "renameat2_noreplace",
-                "target_identity": rename_event.metadata.get("target_identity"),
+                "target_identity": list(recorded_identity),
             },
         )
         try:
-            if self._regular_file_identity_or_none(current) != recorded_identity:
+            if self._regular_file_identity_or_none(current, len(recorded_identity)) != recorded_identity:
                 raise ValueError("renamed path now refers to a different file")
             rename_noreplace(current, original)
         except BaseException as exc:
             self._set_status(event_id, EventStatus.FAILED, str(exc))
             raise
 
-        if self._regular_file_identity_or_none(original) != recorded_identity:
+        if self._regular_file_identity_or_none(original, len(recorded_identity)) != recorded_identity:
             recovery_error = RenameRecoveryRequiredError(
                 current,
                 original,
@@ -588,6 +594,9 @@ class HistoryStore:
             or self._successful_undo_exists(rename_event_id)
         ):
             return False
+        recorded_identity = _recorded_file_identity(event.metadata)
+        if recorded_identity is None:
+            return False
         try:
             # lstat also counts dangling symlinks and directories as conflicts.
             try:
@@ -596,15 +605,12 @@ class HistoryStore:
                 pass
             else:
                 return False
-            current_identity = self._regular_file_identity_or_none(event.target_path)
+            current_identity = self._regular_file_identity_or_none(
+                event.target_path, len(recorded_identity)
+            )
         except OSError:
             return False
-        recorded_identity = event.metadata.get("target_identity")
-        return (
-            isinstance(recorded_identity, list)
-            and len(recorded_identity) == 2
-            and current_identity == recorded_identity
-        )
+        return current_identity == recorded_identity
 
     def reconcile_pending_rename(self, rename_event_id: int) -> HistoryEvent:
         """Resolve one interrupted rename from its paths and recorded inode.
@@ -624,18 +630,14 @@ class HistoryStore:
         if event.metadata.get("requires_manual_recovery"):
             raise ValueError("pending rename requires manual inspection of preserved paths")
 
-        recorded_identity = event.metadata.get("target_identity")
-        if not (
-            isinstance(recorded_identity, list)
-            and len(recorded_identity) == 2
-            and all(isinstance(value, int) for value in recorded_identity)
-        ):
+        recorded_identity = _recorded_file_identity(event.metadata)
+        if recorded_identity is None:
             raise ValueError("pending rename has no valid target identity")
 
         source = event.source_path
         target = event.target_path
-        source_identity = self._regular_file_identity_or_none(source)
-        target_identity = self._regular_file_identity_or_none(target)
+        source_identity = self._regular_file_identity_or_none(source, len(recorded_identity))
+        target_identity = self._regular_file_identity_or_none(target, len(recorded_identity))
 
         if event.metadata.get("move_strategy") == "renameat2_noreplace":
             if target_identity == recorded_identity:
@@ -700,16 +702,12 @@ class HistoryStore:
         if event.metadata.get("move_strategy") != "renameat2_noreplace":
             raise ValueError("pending undo has no supported atomic move strategy")
 
-        recorded_identity = event.metadata.get("target_identity")
-        if not (
-            isinstance(recorded_identity, list)
-            and len(recorded_identity) == 2
-            and all(isinstance(value, int) for value in recorded_identity)
-        ):
+        recorded_identity = _recorded_file_identity(event.metadata)
+        if recorded_identity is None:
             raise ValueError("pending undo has no valid target identity")
 
-        current_identity = self._regular_file_identity_or_none(event.source_path)
-        original_identity = self._regular_file_identity_or_none(event.target_path)
+        current_identity = self._regular_file_identity_or_none(event.source_path, len(recorded_identity))
+        original_identity = self._regular_file_identity_or_none(event.target_path, len(recorded_identity))
         if original_identity == recorded_identity:
             self._set_status(event.id, EventStatus.SUCCESS)
         elif current_identity == recorded_identity:
@@ -730,14 +728,11 @@ class HistoryStore:
         return resolved
 
     @staticmethod
-    def _regular_file_identity_or_none(path: Path) -> list[int] | None:
+    def _regular_file_identity_or_none(path: Path, fields: int = 4) -> tuple[int, ...] | None:
         try:
-            info = path.lstat()
-        except FileNotFoundError:
+            return _source_identity(path)[:fields]
+        except (FileNotFoundError, ValueError):
             return None
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-            return None
-        return [info.st_dev, info.st_ino]
 
     def _successful_undo_exists(self, rename_event_id: int) -> bool:
         with closing(self._connect()) as connection:

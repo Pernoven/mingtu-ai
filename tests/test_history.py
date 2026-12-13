@@ -111,6 +111,22 @@ class HistoryStoreTests(unittest.TestCase):
         self.assertEqual(undo.event_type, EventType.UNDO)
         self.assertEqual(undo.status, EventStatus.FAILED)
 
+    def test_undo_refuses_changed_contents_on_same_inode(self) -> None:
+        source = self.root / "Screenshot.png"
+        source.write_bytes(b"original")
+        rename = self.store.rename_file(source, "searchable.png")
+        assert rename.target_path is not None
+        original_inode = rename.target_path.stat().st_ino
+        rename.target_path.write_bytes(b"different contents")
+        self.assertEqual(rename.target_path.stat().st_ino, original_inode)
+
+        self.assertFalse(self.store.can_undo_rename(rename.id))
+        with self.assertRaises(ValueError):
+            self.store.undo_rename(rename.id)
+
+        self.assertFalse(source.exists())
+        self.assertEqual(rename.target_path.read_bytes(), b"different contents")
+
     def test_compound_extension_collision_puts_counter_before_extension(self) -> None:
         source = self.root / "input.tar.gz"
         occupied = self.root / "archive.tar.gz"
@@ -250,7 +266,7 @@ class HistoryStoreTests(unittest.TestCase):
         target_info = os.stat(target)
         self.assertEqual(
             pending.metadata["target_identity"],
-            [target_info.st_dev, target_info.st_ino],
+            [target_info.st_dev, target_info.st_ino, target_info.st_size, target_info.st_mtime_ns],
         )
 
         # A later call can prove that the target is the recorded inode, mark
