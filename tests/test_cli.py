@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
 import tempfile
 import threading
@@ -16,6 +16,7 @@ from mingtu_ai import AppConfig, NamingSuggestion
 from mingtu_ai.app import ApplicationCoordinator, ProcessingError, SuggestionProposal
 from mingtu_ai.cli import _config_from_args, _watch_directories, build_parser, main
 from mingtu_ai.ui import NativeUiUnavailable
+from mingtu_ai.desktop_paths import load_user_settings
 from mingtu_ai.diagnostics import CheckResult, CheckStatus, DoctorReport
 from mingtu_ai.history import EventStatus, EventType, HistoryStore
 from mingtu_ai.notifications import NotificationReceipt, NotificationService
@@ -463,6 +464,40 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(main([], environ=env), 0)
                 run.assert_called_once()
                 process.assert_not_called()
+
+    def test_clear_mmproj_requires_explicit_settings_mode_and_no_new_projector(self) -> None:
+        for args in (["--clear-mmproj"], ["--setup", "--clear-mmproj", "--mmproj", "new.gguf"]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                main(args, environ={})
+            self.assertEqual(error.exception.code, 2)
+
+    def test_explicit_clear_recovers_from_deleted_projector_without_losing_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "watch").mkdir()
+            (root / "main.gguf").write_bytes(b"GGUF")
+            projector = root / "mmproj.gguf"
+            env = {"HOME": directory}
+            paths = ["--watch", "~/watch", "--model", "~/main.gguf"]
+            output = io.StringIO()
+            for action in (["--save-settings"], ["--setup", *paths]):
+                with self.subTest(action=action), patch("mingtu_ai.cli.run_course_console") as run:
+                    projector.write_bytes(b"GGUF")
+                    save = ["--save-settings", *paths, "--llama-server", sys.executable,
+                            "--mmproj", str(projector)]
+                    self.assertEqual(main(save, stdout=output, environ=env), 0)
+                    before = load_user_settings(env)
+                    projector.unlink()
+                    self.assertEqual(main(["--setup", *paths], stdout=output, environ=env), 0)
+                    self.assertEqual(load_user_settings(env), before)
+                    error = io.StringIO()
+                    self.assertEqual(main([], stderr=error, environ=env), 1)
+                    self.assertIn("--save-settings --clear-mmproj", error.getvalue())
+                    run.assert_not_called()
+                    self.assertEqual(main([*action, "--clear-mmproj"], stdout=output, environ=env), 0)
+                    self.assertEqual(load_user_settings(env), before | {"mmproj": None})
+                    self.assertEqual(main([], environ=env), 0)
+                    run.assert_called_once()
 
     def test_setup_cancel_and_out_of_range_leave_settings_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

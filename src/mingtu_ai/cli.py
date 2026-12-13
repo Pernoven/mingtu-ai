@@ -101,10 +101,16 @@ def build_parser(
         type=Path,
         help="本地 GGUF 模型路徑（或 MINGTU_AI_MODEL）",
     )
-    parser.add_argument(
+    projector = parser.add_mutually_exclusive_group()
+    projector.add_argument(
         "--mmproj",
         type=Path,
         help="選用的 llama.cpp multimodal projector",
+    )
+    projector.add_argument(
+        "--clear-mmproj",
+        action="store_true",
+        help="搭配 --save-settings 或 --setup 清除已儲存的投影檔路徑，不刪除檔案",
     )
     parser.add_argument(
         "--llama-server",
@@ -205,7 +211,10 @@ def _validate_model(path: Path | None, *, projector: bool = False) -> None:
             return
         result = check_mmproj(path)
         if result.status == CheckStatus.FAIL:
-            raise ValueError(f"{result.summary}。請用 --mmproj 指定有效的投影檔。")
+            raise ValueError(
+                f"{result.summary}。請用 --mmproj 指定有效的投影檔，"
+                "或用 --save-settings --clear-mmproj 清除已儲存的路徑。"
+            )
         return
     if path is not None and _is_projector(path):
         raise ValueError("請用 --model 指定主模型，投影檔請另用 --mmproj 指定。")
@@ -286,7 +295,7 @@ def _settings_command(args, environ, out: TextIO) -> bool:
         print("\n".join(map(str, _local_models(directory))) or "找不到可讀的 GGUF。", file=out)
         return True
     if args.setup or args.save_settings:
-        values = {}
+        values = {"mmproj": None} if args.clear_mmproj else {}
         watches = _watch_directories(args, environ)
         if args.watch is not None:
             if any(not path.is_dir() or path.is_symlink() for path in watches):
@@ -338,6 +347,8 @@ def main(
     input_stream = stdin or sys.stdin
     parser = build_parser(environ)
     args = parser.parse_args(argv)
+    if args.clear_mmproj and not (args.save_settings or args.setup):
+        parser.error("--clear-mmproj 必須搭配 --save-settings 或 --setup")
 
     if args.resolve_ollama is not None:
         # Keep Ollama optional for normal startup and share one implementation
