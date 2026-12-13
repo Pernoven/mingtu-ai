@@ -99,6 +99,8 @@ class CourseConsole(Cmd):
             if event.target_path is not None:
                 names += f" → {event.target_path.name!r}"
             print(f"#{event.id} {event.event_type} {event.status} {names}", file=self.stdout)
+            if event.metadata.get("attempts"):
+                print(f"  {event.message!r}", file=self.stdout)
 
     def do_undo(self, argument: str) -> None:
         """undo 改名紀錄編號　將檔案恢復為原名。"""

@@ -46,6 +46,14 @@ class InvalidTaskTransition(RuntimeError):
     pass
 
 
+class TaskFailure(RuntimeError):
+    """A task failure with explicitly sanitized fields suitable for local history."""
+
+    def __init__(self, message: str, **details: object) -> None:
+        super().__init__(message)
+        self.details = details
+
+
 class QueueCapacityError(RuntimeError):
     """A task was rejected because the pending-work limit was reached."""
 
@@ -64,13 +72,15 @@ class QueueTask(Generic[ResultT]):
     finished_at: float | None = None
     result: ResultT | None = None
     error: str | None = None
-    error_type: type[BaseException] | None = None
+    error_details: dict[str, object] = field(default_factory=dict)
 
     def fail(self, error: BaseException) -> None:
-        """Keep the cause category without retaining tracebacks or input data."""
-        self.error_type = type(error)
+        """Keep safe details, not the exception or its traceback."""
+        if isinstance(error, TaskFailure):
+            self.error_details = error.details
         message = str(error).strip()
-        self.error = f"{self.error_type.__name__}: {message}" if message else self.error_type.__name__
+        name = type(error).__name__
+        self.error = f"{name}: {message}" if message else name
         self.transition(TaskState.FAILED)
 
     def transition(self, new_state: TaskState, *, now: float | None = None) -> None:

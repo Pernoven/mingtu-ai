@@ -27,7 +27,7 @@ from mingtu_ai.history import (
 )
 from mingtu_ai.naming import sanitize_stem, unique_destination
 from mingtu_ai.notifications import NotificationService, has_desktop_session
-from mingtu_ai.providers import InvalidNamingResponse, LocalGemmaProvider
+from mingtu_ai.providers import LocalGemmaProvider
 from mingtu_ai.queue import QueueTask, SingleWorkerQueue, TaskState
 from mingtu_ai.runtime import LlamaServerRuntime
 from mingtu_ai.watcher import (
@@ -742,11 +742,8 @@ class ApplicationCoordinator:
             self.history.record_failure(
                 task.path,
                 message,
-                metadata={"operation": "analysis"},
+                metadata={**task.error_details, "operation": "analysis"},
             )
-            # Keep a failed task for --once/batch and history, without a critical popup.
-            if task.error_type is InvalidNamingResponse:
-                return
         except Exception as history_error:
             # Queue admission and task failures must still reach the user if
             # SQLite logging is temporarily unavailable.  The queue observer

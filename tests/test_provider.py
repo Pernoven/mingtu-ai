@@ -16,6 +16,7 @@ import httpx
 from mingtu_ai.app import ApplicationCoordinator
 from mingtu_ai.cli import main
 from mingtu_ai.config import LlamaServerConfig, ProviderConfig
+from mingtu_ai.course import CourseConsole
 from mingtu_ai.history import EventType, HistoryStore
 from mingtu_ai.notifications import NotificationService
 from mingtu_ai.runtime import ListenerOwnershipError
@@ -166,6 +167,7 @@ class ProviderTests(unittest.TestCase):
             (httpx.ReadTimeout("waiting"), None, False),
             (httpx.WriteTimeout("sending"), None, False),
             (httpx.Response(400), None, False),
+            (httpx.Response(503), None, False),
         ):
             with self.subTest(first=first, second=second):
                 handler = Mock(side_effect=[first, second])
@@ -174,8 +176,12 @@ class ProviderTests(unittest.TestCase):
                     if success:
                         self.assertEqual(provider.analyze(item).confidence, 0.92)
                     else:
-                        with self.assertRaises(ProviderError):
+                        with self.assertRaises(ProviderError) as failure:
                             provider.analyze(item)
+                        details = failure.exception.details
+                        self.assertEqual(details["attempt_count"], handler.call_count)
+                        if isinstance(first, httpx.Response) and first.status_code >= 400:
+                            self.assertEqual(details["attempts"][0]["http_status"], first.status_code)
                     self.assertEqual(handler.call_count, 1 if second is None else 2)
 
     def test_retry_uses_only_remaining_request_time(self) -> None:
@@ -197,20 +203,24 @@ class ProviderTests(unittest.TestCase):
         handler = Mock(return_value=httpx.Response(200, json={"choices": []}))
         with httpx.Client(transport=httpx.MockTransport(handler)) as client:
             provider = LocalGemmaProvider(runtime, client=client)
-            with self.assertRaises(ProviderError):
+            with self.assertRaises(ProviderError) as failure:
                 provider.analyze(AnalysisInput(source_path=Path("x"), mime_type="text/plain", kind="text"))
+        self.assertEqual([step["code"] for step in failure.exception.details["attempts"]],
+                         ["missing_content", "listener_ownership"])
+        self.assertNotIn("not owned", str(failure.exception))
         self.assertEqual(runtime.job.call_count, 2)
         handler.assert_called_once()
 
-    def test_resident_png_recovers_or_records_one_failure_without_popup(self) -> None:
-        for recovered in (True, False):
-            with self.subTest(recovered=recovered):
-                self._check_png_analysis(recovered=recovered, once=False)
+    def test_resident_png_recovers_or_reports_one_final_failure(self) -> None:
+        for outcome in ("success", "schema_validation", "read_timeout"):
+            with self.subTest(outcome=outcome):
+                self._check_png_analysis(outcome=outcome, once=False)
 
     def test_once_reports_exhausted_format_failure_without_raw_response(self) -> None:
-        self._check_png_analysis(recovered=False, once=True)
+        self._check_png_analysis(outcome="schema_validation", once=True)
 
-    def _check_png_analysis(self, *, recovered: bool, once: bool) -> None:
+    def _check_png_analysis(self, *, outcome: str, once: bool) -> None:
+        recovered = outcome == "success"
         # Synthetic 1x1 PNG; use the actual CLI, queue, adapter, provider and SQLite.
         png = base64.b64decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8A"
@@ -232,6 +242,9 @@ class ProviderTests(unittest.TestCase):
                 requests.append(request.content)
                 if len(requests) == 1:
                     return httpx.Response(200, content=b"private-response")
+                notices.notify_error.assert_not_called()
+                if outcome == "read_timeout":
+                    raise httpx.ReadTimeout("private-response")
                 content = json.dumps(VALID_CONTENT if recovered else {"private-response": 1})
                 return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
@@ -278,9 +291,28 @@ class ProviderTests(unittest.TestCase):
             expected = EventType.SUGGESTION if recovered else EventType.FAILURE
             self.assertEqual([e.event_type for e in events], [expected])
             self.assertEqual(notices.notify_suggestion.call_count, int(recovered))
-            notices.notify_error.assert_not_called()
-            self.assertNotIn("private-response", repr(events) + error.getvalue())
-            self.assertNotIn(str(source), error.getvalue())
+            if recovered:
+                notices.notify_error.assert_not_called()
+            else:
+                notices.notify_error.assert_called_once_with(events[0].message)
+                self.assertIn("已嘗試 2 次", events[0].message)
+                self.assertEqual(events[0].metadata, {
+                    "operation": "analysis",
+                    "attempt_count": 2,
+                    "attempts": [
+                        {"attempt": 1, "stage": "response", "code": "response_json"},
+                        {"attempt": 2, "stage": "request" if outcome == "read_timeout" else "response",
+                         "code": outcome},
+                    ],
+                })
+                history = io.StringIO()
+                console = CourseConsole(Mock(history=HistoryStore(db)), stdin=io.StringIO(),
+                                        stdout=history, monitor_failed=threading.Event())
+                console.do_history("")
+                self.assertIn("已嘗試 2 次", history.getvalue())
+            diagnostics = repr(events[0].metadata) + str(events[0].message) + error.getvalue()
+            self.assertNotIn("private-response", diagnostics)
+            self.assertNotIn(str(source), diagnostics)
             if once:
                 self.assertIn("--once", error.getvalue())
             else:
