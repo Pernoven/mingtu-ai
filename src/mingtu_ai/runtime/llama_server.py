@@ -123,19 +123,85 @@ def _listener_is_owned(
     *,
     proc_root: Path = Path("/proc"),
 ) -> bool:
-    """Prove that a process owns the exact IPv4/IPv6 loopback listener."""
+    """Prove that a process owns the exact IPv4/IPv6 loopback listener.
 
-    if not sys.platform.startswith("linux") or not proc_root.exists():
-        # /proc socket inspection is Linux-specific. On other platforms,
-        # fallback to checking if the child process pid exists.
+    Linux reads ``/proc`` and macOS asks ``lsof``. Failures to inspect raise
+    instead of returning ``True`` so the caller can refuse file transmission.
+    """
+
+    if sys.platform == "darwin":
+        return _darwin_listener_is_owned(pid, host, port)
+
+    if not sys.platform.startswith("linux"):
+        # Windows has no ownership proof yet. This keeps the previous
+        # behaviour until it can be implemented and verified on Windows.
         return pid > 0
 
+    process_inodes = _process_socket_inodes(pid, proc_root)
+    listener_inodes = _listening_socket_inodes(pid, host, port, proc_root)
+    return bool(process_inodes & listener_inodes)
+
+
+_DARWIN_LSOF = Path("/usr/sbin/lsof")
+_LSOF_TIMEOUT_SECONDS = 5.0
+
+
+def _darwin_listener_is_owned(
+    pid: int,
+    host: str,
+    port: int,
+    *,
+    lsof: Path = _DARWIN_LSOF,
+) -> bool:
+    """Ask macOS ``lsof`` whether ``pid`` holds the exact TCP LISTEN socket.
+
+    The absolute ``lsof`` path avoids running whatever is first on ``PATH``.
+    ``lsof`` exits with 1 when nothing matches; any other failure raises.
+    """
+
+    if pid <= 0:
+        return False
+    address = ipaddress.ip_address(host)
+    host_spec = f"[{address}]" if address.version == 6 else str(address)
+    endpoint = f"{host_spec}:{port}"
+    command = [
+        os.fspath(lsof),
+        "-nP",
+        "-F",
+        "pn",
+        "-a",
+        "-p",
+        str(pid),
+        f"-iTCP@{endpoint}",
+        "-sTCP:LISTEN",
+    ]
     try:
-        process_inodes = _process_socket_inodes(pid, proc_root)
-        listener_inodes = _listening_socket_inodes(pid, host, port, proc_root)
-        return bool(process_inodes & listener_inodes)
-    except (OSError, ValueError):
-        return pid > 0
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=_LSOF_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("lsof timed out while checking listener ownership") from exc
+
+    if result.returncode == 1 and not result.stdout.strip():
+        return False
+    if result.returncode != 0:
+        raise OSError(f"lsof failed with exit code {result.returncode}")
+
+    # -F pn prints "p<pid>" before that process's "n<address>" lines.
+    current_pid: int | None = None
+    for line in result.stdout.splitlines():
+        if line.startswith("p"):
+            try:
+                current_pid = int(line[1:])
+            except ValueError:
+                current_pid = None
+        elif line.startswith("n") and current_pid == pid and line[1:] == endpoint:
+            return True
+    return False
 
 
 class LlamaServerRuntime:
@@ -314,7 +380,7 @@ class LlamaServerRuntime:
         raise RuntimeStartError("llama-server did not become healthy before the timeout")
 
     def _assert_owned_listener(self, process: subprocess.Popen[bytes]) -> None:
-        """Fail closed unless Linux proves the listener belongs to ``process``."""
+        """Fail closed unless the platform check proves the listener is ``process``'s."""
 
         if process.poll() is not None:
             raise ListenerOwnershipError(
@@ -325,7 +391,7 @@ class LlamaServerRuntime:
             owned = _listener_is_owned(pid, self.config.host, self.config.port)
         except (OSError, ValueError) as exc:
             raise ListenerOwnershipError(
-                "could not verify the owned llama-server listener through Linux /proc; "
+                "could not verify the owned llama-server listener; "
                 "refusing local file transmission"
             ) from exc
         if process.poll() is not None:
