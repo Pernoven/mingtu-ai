@@ -188,6 +188,37 @@ def _validate_history_location(
             )
 
 
+def _validate_server(path: Path | None) -> None:
+    if path is None or not path.is_file() or not os.access(path, os.X_OK):
+        location = path if path is not None else "PATH"
+        raise ValueError(f"找不到可執行的 llama-server（{location}）。請用 --llama-server 指定執行檔。")
+
+
+def _is_projector(path: Path) -> bool:
+    # Projectors are GGUF files too, but cannot serve as the main model.
+    return path.name.casefold().startswith("mmproj")
+
+
+def _validate_model(path: Path | None, *, projector: bool = False) -> None:
+    if projector:
+        if path is None:
+            return
+        result = check_mmproj(path)
+        if result.status == CheckStatus.FAIL:
+            raise ValueError(f"{result.summary}。請用 --mmproj 指定有效的投影檔。")
+        return
+    if path is not None and _is_projector(path):
+        raise ValueError("請用 --model 指定主模型，投影檔請另用 --mmproj 指定。")
+    result = check_model(path)
+    if result.status == CheckStatus.FAIL:
+        raise ValueError(f"{result.summary}。請用 --setup 重新選擇本機 GGUF。")
+    if result.status == CheckStatus.WARN and path is not None:
+        # Ollama blobs have no .gguf suffix, so check_model skips the header.
+        with path.open("rb") as stream:
+            if stream.read(4) != b"GGUF":
+                raise ValueError(f"GGUF 檔頭無效：{path}。請用 --setup 重新選擇本機 GGUF。")
+
+
 def create_coordinator(
     args: argparse.Namespace,
     *,
@@ -199,9 +230,9 @@ def create_coordinator(
     if args.course:
         if not watch_directories:
             raise ValueError("首次使用請執行 --setup，或用 --watch 指定監控資料夾")
-        model = check_model(config.llama.model_path)
-        if model.status == CheckStatus.FAIL:
-            raise ValueError(f"{model.summary}。請用 --setup 重新選擇本機 GGUF。")
+        _validate_model(config.llama.model_path)
+        _validate_model(config.llama.mmproj_path, projector=True)
+        _validate_server(config.llama.binary)
     history_path = _history_path(args, environ)
     _validate_history_location(history_path, watch_directories)
     return ApplicationCoordinator(
@@ -212,15 +243,11 @@ def create_coordinator(
     )
 
 
-def _is_model_filename(path: Path) -> bool:
-    # Projectors are GGUF files too, but cannot serve as the main model.
-    return path.suffix.casefold() == ".gguf" and not path.name.casefold().startswith("mmproj")
-
-
 def _local_models(directory: Path) -> list[Path]:
     return [
         path for path in sorted(directory.iterdir())
-        if _is_model_filename(path) and check_model(path).status == CheckStatus.PASS
+        if path.suffix.casefold() == ".gguf" and not _is_projector(path)
+        and check_model(path).status == CheckStatus.PASS
     ]
 
 
@@ -248,7 +275,7 @@ def _prompt_course_setup(args: argparse.Namespace, environ, stdin: TextIO, out: 
         if choice not in choices:
             raise ValueError("請輸入列表中的模型編號")
         model = choices[choice]
-    if not _is_model_filename(model):
+    if model.suffix.casefold() != ".gguf":
         raise ValueError("請選擇 .gguf 主模型；投影檔請另用 --mmproj 指定")
     args.model = model
 
@@ -272,11 +299,9 @@ def _settings_command(args, environ, out: TextIO) -> bool:
                 continue
             path = _expand_path(raw, home_directory(environ)).absolute()
             if key in ("model", "mmproj"):
-                result = check_model(path) if key == "model" else check_mmproj(path)
-                if result.status == CheckStatus.FAIL:
-                    raise ValueError(result.summary)
-            elif key == "llama_server" and (not path.is_file() or not os.access(path, os.X_OK)):
-                raise ValueError(f"找不到可執行的 llama-server：{path}")
+                _validate_model(path, projector=key == "mmproj")
+            elif key == "llama_server":
+                _validate_server(path)
             elif key == "history_db" and path.is_dir():
                 raise ValueError("--history-db 必須是檔案路徑")
             values[key] = str(path)

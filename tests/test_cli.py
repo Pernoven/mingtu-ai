@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sqlite3
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 import tempfile
@@ -272,7 +274,7 @@ class CliTests(unittest.TestCase):
             with patch("mingtu_ai.cli.ApplicationCoordinator", side_effect=make_coordinator):
                 code = main(
                     ["--watch", str(watched), "--model", str(model), "--history-db", str(database)],
-                    stdin=Input(), stdout=output, environ={},
+                    stdin=Input(), stdout=output, environ={"MINGTU_AI_LLAMA_SERVER": sys.executable},
                 )
 
             self.assertEqual(code, 0)
@@ -405,6 +407,7 @@ class CliTests(unittest.TestCase):
             model = root / "tiny model.gguf"
             model.write_bytes(b"GGUF")
             env = {"HOME": str(root), "XDG_CONFIG_HOME": str(root / "config")}
+            env["MINGTU_AI_LLAMA_SERVER"] = sys.executable
             output = io.StringIO()
             self.assertEqual(main(["--show-settings"], stdout=output, environ=env), 0)
             self.assertIn("watch: 未設定", output.getvalue())
@@ -424,6 +427,42 @@ class CliTests(unittest.TestCase):
                     self.assertIn("--setup", error.getvalue())
                     self.assertIn(model.name, error.getvalue())
                 run.assert_not_called()
+
+    def test_course_preflight_checks_saved_paths_without_starting_a_process(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "watch").mkdir()
+            blob = root / "sha256-abc"
+            blob.write_bytes(b"GGUF")
+            projector = root / "MMProj-f16.gguf"
+            projector.write_bytes(b"GGUF")
+            env = {"HOME": directory, "PATH": directory}
+            settings = ["--save-settings", "--watch", "~/watch", "--model", str(blob),
+                        "--mmproj", str(projector)]
+            self.assertEqual(main(settings, stdout=io.StringIO(), environ=env), 0)
+
+            def rejected(args, hint):
+                error = io.StringIO()
+                self.assertEqual(main(args, stderr=error, environ=env), 1)
+                self.assertIn(hint, error.getvalue())
+
+            with patch("subprocess.Popen") as process, patch("mingtu_ai.cli.run_course_console") as run:
+                rejected([], "--llama-server")
+                env["MINGTU_AI_LLAMA_SERVER"] = sys.executable
+                with patch("mingtu_ai.cli.os.access", side_effect=lambda path, mode: mode != os.X_OK):
+                    rejected([], "--llama-server")
+                for action in ("--save-settings", "--course"):
+                    rejected([action, "--model", str(projector)], "--mmproj")
+                projector.write_bytes(b"oops")
+                rejected([], "--mmproj")
+                projector.write_bytes(b"GGUF")
+                blob.write_bytes(b"oops")
+                rejected([], "GGUF")
+                run.assert_not_called()
+                blob.write_bytes(b"GGUF")
+                self.assertEqual(main([], environ=env), 0)
+                run.assert_called_once()
+                process.assert_not_called()
 
     def test_setup_cancel_and_out_of_range_leave_settings_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
