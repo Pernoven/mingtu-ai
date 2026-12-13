@@ -32,7 +32,7 @@ from mingtu_ai.queue import QueueTask, SingleWorkerQueue, TaskState
 from mingtu_ai.runtime import LlamaServerRuntime
 from mingtu_ai.watcher import (
     FileEventMonitor,
-    InotifyWatcher,
+    create_watcher,
     OwnedMoveSuppressor,
     WatchInvalidatedError,
     WatchOverflowError,
@@ -97,7 +97,7 @@ def _default_monitor_factory(
     directories: Sequence[Path],
     owned_moves: OwnedMoveSuppressor,
 ) -> Iterator[FileEventMonitor]:
-    with InotifyWatcher(directories) as watcher:
+    with create_watcher(directories) as watcher:
         yield FileEventMonitor(watcher, owned_moves=owned_moves)
 
 

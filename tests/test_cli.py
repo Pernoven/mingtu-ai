@@ -5,7 +5,6 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import unittest
@@ -18,6 +17,7 @@ from mingtu_ai.ui import NativeUiUnavailable
 from mingtu_ai.diagnostics import CheckResult, CheckStatus, DoctorReport
 from mingtu_ai.history import EventStatus, EventType, HistoryStore
 from mingtu_ai.notifications import NotificationReceipt, NotificationService
+from mingtu_ai.watcher import PolledWatcher
 
 
 class FakeCoordinator:
@@ -210,8 +210,14 @@ class CliTests(unittest.TestCase):
         self.assertFalse(FakeCoordinator.ran_forever)
         self.assertTrue(FakeCoordinator.closed)
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "requires the Linux resident watcher")
     def test_course_console_watches_accepts_and_restores_a_file(self) -> None:
+        self._check_course_console()
+
+    def test_course_console_with_polling_watcher(self) -> None:
+        with patch("mingtu_ai.app.coordinator.create_watcher", PolledWatcher):
+            self._check_course_console()
+
+    def _check_course_console(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             watched = root / "watched"

@@ -43,18 +43,20 @@ ls "$watch_dir"
 2. **偵測新檔。** `InotifyWatcher.read_events()` 接收 Linux 的檔案事件。`FileEventMonitor.poll()` 檢查檔案大小和修改時間是否穩定，同時排除下載暫存檔與重複事件。穩定的路徑交給 `ApplicationCoordinator.run_forever()` 放入單一工作佇列。 [watcher/inotify.py](../src/mingtu_ai/watcher/inotify.py) · [app/coordinator.py](../src/mingtu_ai/app/coordinator.py)
 3. **產生檔名建議。** `_analyze_watched()` 將路徑交給 `_analyze()`。`adapt_file()` 擷取文字預覽，`LocalGemmaProvider.analyze()` 透過本機推論取得並驗證 JSON。協調器清理建議的檔名主體、保留副檔名，寫入一筆 `suggestion` 紀錄並保留待處理建議。 [app/coordinator.py](../src/mingtu_ai/app/coordinator.py) · [adapters/registry.py](../src/mingtu_ai/adapters/registry.py) · [providers/local_gemma.py](../src/mingtu_ai/providers/local_gemma.py)
 4. **確認改名。** `CourseConsole.do_accept()` 把建議編號交給 `accept_proposal()`。協調器確認原檔仍是分析過的版本，`HistoryStore.rename_file()` 先在 SQLite 寫入待完成紀錄，再執行不覆寫既有檔案的改名，成功後更新狀態。 [course.py](../src/mingtu_ai/course.py) · [app/coordinator.py](../src/mingtu_ai/app/coordinator.py) · [history/store.py](../src/mingtu_ai/history/store.py)
-5. **從歷史復原。** `CourseConsole.do_undo()` 交出的是改名紀錄編號。`HistoryStore.undo_rename()` 從 SQLite 取得改名前後的路徑，核對目前檔案，安全移回原名。Linux 監控會辨認程式自己造成的改名與復原事件，避免重複送出建議。 [course.py](../src/mingtu_ai/course.py) · [history/store.py](../src/mingtu_ai/history/store.py) · [watcher/policy.py](../src/mingtu_ai/watcher/policy.py)
+5. **從歷史復原。** `CourseConsole.do_undo()` 交出的是改名紀錄編號。`HistoryStore.undo_rename()` 從 SQLite 取得改名前後的路徑，核對目前檔案，安全移回原名。監控會辨認程式自己造成的改名與復原事件，避免重複送出建議。 [course.py](../src/mingtu_ai/course.py) · [history/store.py](../src/mingtu_ai/history/store.py) · [watcher/policy.py](../src/mingtu_ai/watcher/policy.py)
 
 口頭報告可以用同一個例子貫穿：「程式先收到 `notes.txt`，判斷何時可讀，再根據內容給出名字。建議編號用來確認改名，改名紀錄編號用來從資料庫找回原名。」
 
-## Windows 與 macOS 的接入位置
+## macOS 驗收與跨平台分工
 
 專題終端使用 Python 標準函式庫，透過協調器查閱建議、改名及復原。後續平台可以共用終端指令、資料模型、工作佇列和 SQLite 歷史。 [Python `cmd` 文件](https://docs.python.org/3.13/library/cmd.html)
 
 | 要接入的功能 | 現有入口 |
 |---|---|
-| 監控資料夾 | `ApplicationCoordinator` 的 `monitor_factory`。各平台要提供穩定檔案與去重行為，並驗證程式自己的改名和復原不會再觸發建議。 |
+| 監控資料夾 | Linux 保留 inotify；macOS 用既有的輪詢監控，定期比較同一資料夾兩次看到的檔案。兩者共用穩定性檢查、去重和改名／復原過濾。 |
 | 安全改名和復原 | `naming/files.py` 的 `rename_noreplace()`。各平台都要驗證目標存在時能保護既有檔案。 |
 | 本機推論和檔案處理 | `LlamaServerRuntime` 管理伺服器和連線，`adapt_file()` 負責讀取預覽。Windows 和 macOS 須補上平台適用的連線所有權驗證，以及部分外部工具的安全檔案存取方式。 |
 
 每個平台用同一個文字檔驗收「偵測、建議、確認改名、復原」，再擴大到圖片、PDF 與其他格式。
+
+小練習：預覽後按 accept，再按 undo。確認原檔名恢復、內容不變，而且沒有出現第二筆命名建議。改動後的 macOS 實機結果須和 Linux 分開記錄。
