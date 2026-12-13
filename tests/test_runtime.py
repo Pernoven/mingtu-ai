@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -17,7 +19,10 @@ from mingtu_ai.runtime import (
     PortInUseError,
     RuntimeStartError,
 )
-from mingtu_ai.runtime.llama_server import _listener_is_owned
+from mingtu_ai.runtime.llama_server import (
+    _darwin_listener_is_owned,
+    _listener_is_owned,
+)
 
 
 class FakeProcess:
@@ -202,7 +207,7 @@ class RuntimeTests(unittest.TestCase):
                 with self.assertRaises(ListenerOwnershipError) as caught:
                     runtime._assert_owned_listener(process)
 
-            self.assertIn("Linux /proc", str(caught.exception))
+            self.assertIn("could not verify", str(caught.exception))
             self.assertIn("refusing local file transmission", str(caught.exception))
 
     def test_reused_runtime_revalidates_listener_before_job_yields(self) -> None:
@@ -248,7 +253,19 @@ class RuntimeTests(unittest.TestCase):
                 self.assertTrue(timer.daemon)
 
 
+@unittest.skipIf(sys.platform == "win32", "fake /proc tree needs POSIX symlinks")
 class ProcSocketOwnershipTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # These tests use a fake /proc tree, so run the Linux branch on any host.
+        patcher = patch("mingtu_ai.runtime.llama_server.sys.platform", "linux")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_unreadable_proc_fails_closed_instead_of_trusting_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(OSError):
+                _listener_is_owned(321, "127.0.0.1", 3001, proc_root=Path(directory))
+
     @staticmethod
     def _proc_tree(
         root: Path,
@@ -315,6 +332,85 @@ class ProcSocketOwnershipTests(unittest.TestCase):
             os.symlink("socket:[9999]", descriptor)
             self.assertFalse(
                 _listener_is_owned(789, "127.0.0.1", 3001, proc_root=root)
+            )
+
+
+class DarwinListenerOwnershipTests(unittest.TestCase):
+    def _run_result(self, returncode: int, stdout: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess([], returncode, stdout=stdout, stderr="")
+
+    def test_listener_dispatches_to_lsof_on_darwin(self) -> None:
+        with (
+            patch("mingtu_ai.runtime.llama_server.sys.platform", "darwin"),
+            patch(
+                "mingtu_ai.runtime.llama_server._darwin_listener_is_owned",
+                return_value=False,
+            ) as darwin_check,
+        ):
+            self.assertFalse(_listener_is_owned(42, "127.0.0.1", 3001))
+        darwin_check.assert_called_once_with(42, "127.0.0.1", 3001)
+
+    def test_matching_pid_and_endpoint_is_owned(self) -> None:
+        with patch(
+            "mingtu_ai.runtime.llama_server.subprocess.run",
+            return_value=self._run_result(0, "p42\nf3\nn127.0.0.1:3001\n"),
+        ) as run:
+            self.assertTrue(_darwin_listener_is_owned(42, "127.0.0.1", 3001))
+        command = run.call_args.args[0]
+        self.assertEqual(command[0], "/usr/sbin/lsof")
+        self.assertIn("-iTCP@127.0.0.1:3001", command)
+        self.assertEqual(command[command.index("-p") + 1], "42")
+
+    def test_ipv6_endpoint_uses_brackets(self) -> None:
+        with patch(
+            "mingtu_ai.runtime.llama_server.subprocess.run",
+            return_value=self._run_result(0, "p42\nf4\nn[::1]:3001\n"),
+        ) as run:
+            self.assertTrue(_darwin_listener_is_owned(42, "::1", 3001))
+        self.assertIn("-iTCP@[::1]:3001", run.call_args.args[0])
+
+    def test_no_match_or_other_pid_or_other_endpoint_is_not_owned(self) -> None:
+        for returncode, stdout in (
+            (1, ""),
+            (0, "p99\nf3\nn127.0.0.1:3001\n"),
+            (0, "p42\nf3\nn127.0.0.1:3002\n"),
+        ):
+            with self.subTest(stdout=stdout), patch(
+                "mingtu_ai.runtime.llama_server.subprocess.run",
+                return_value=self._run_result(returncode, stdout),
+            ):
+                self.assertFalse(_darwin_listener_is_owned(42, "127.0.0.1", 3001))
+
+    def test_lsof_failures_raise_instead_of_trusting_pid(self) -> None:
+        failures = (
+            {"side_effect": FileNotFoundError("lsof")},
+            {"side_effect": subprocess.TimeoutExpired("lsof", 5)},
+            {"return_value": self._run_result(2, "")},
+            {"return_value": self._run_result(1, "lsof: WARNING: partial output\n")},
+        )
+        for kwargs in failures:
+            with self.subTest(kwargs=kwargs), patch(
+                "mingtu_ai.runtime.llama_server.subprocess.run", **kwargs
+            ):
+                with self.assertRaises(OSError):
+                    _darwin_listener_is_owned(42, "127.0.0.1", 3001)
+
+    def test_non_positive_pid_is_not_owned(self) -> None:
+        with patch("mingtu_ai.runtime.llama_server.subprocess.run") as run:
+            self.assertFalse(_darwin_listener_is_owned(0, "127.0.0.1", 3001))
+        run.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs the real macOS lsof")
+    def test_real_lsof_proves_only_this_process_listener(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+
+            self.assertTrue(_darwin_listener_is_owned(os.getpid(), "127.0.0.1", port))
+            self.assertFalse(_darwin_listener_is_owned(1, "127.0.0.1", port))
+            self.assertFalse(
+                _darwin_listener_is_owned(os.getpid(), "127.0.0.1", port + 1)
             )
 
 
