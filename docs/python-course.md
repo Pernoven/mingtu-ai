@@ -37,6 +37,13 @@ ls "$watch_dir"
 
 可以用 `ignore 建議編號` 放棄建議。`pending` 顯示目前程序中還能確認的建議。`history` 顯示 SQLite 保存的事件紀錄，包括原本提出建議以及後續的改名和復原。
 
+## 列出和儲存本機設定
+
+用 --list-models DIR 列出已有的 GGUF（不下載）。用 --save-settings 搭配
+--watch DIR、--model FILE 或 --history-db FILE 儲存，--show-settings 確認值。
+之後 --course 可以直接使用設定，或用當次參數覆蓋。優先順序為當次參數、
+環境變數、已存設定。專題模式不會在沒指定資料夾時自行監控整個圖片目錄。
+
 ## 順著程式碼講解
 
 1. **啟動與分工。** `main()` 讀取 `--course`、監控路徑和模型設定，建立 `ApplicationCoordinator`。`run_course_console()` 在背景執行監控，等資料夾註冊完成後才讓主執行緒讀取指令。 [cli.py](../src/mingtu_ai/cli.py) · [course.py](../src/mingtu_ai/course.py)

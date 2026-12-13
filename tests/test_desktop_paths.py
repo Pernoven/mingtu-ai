@@ -28,7 +28,7 @@ class DesktopPathTests(unittest.TestCase):
                 "translatedScreenshotsFolder=螢幕截圖\n",
                 encoding="utf-8",
             )
-            environ = {"HOME": str(home)}
+            environ = {"HOME": str(home), "XDG_CONFIG_HOME": str(config)}
 
             self.assertEqual(pictures_directory(environ), home / "圖片")
             self.assertEqual(spectacle_screenshot_directory(environ), screenshots)
@@ -89,7 +89,7 @@ class DesktopPathTests(unittest.TestCase):
             config = home / ".config"
             watch_dir = home / "Pictures" / "MyScreenshots"
             watch_dir.mkdir(parents=True)
-            environ = {"HOME": str(home)}
+            environ = {"HOME": str(home), "XDG_CONFIG_HOME": str(config)}
 
             from mingtu_ai.desktop_paths import (
                 load_user_watch_directories,

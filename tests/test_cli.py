@@ -306,7 +306,7 @@ class CliTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            base_environment = {"HOME": str(home)}
+            base_environment = {"HOME": str(home), "XDG_CONFIG_HOME": str(config)}
             parser = build_parser(base_environment)
             default_args = parser.parse_args([])
             self.assertEqual(
@@ -341,6 +341,42 @@ class CliTests(unittest.TestCase):
 
         with self.assertRaises(SystemExit):
             parser.parse_args(["--doctor", "--resolve-ollama", "gemma"])
+
+    def test_settings_persist_and_allow_explicit_override(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            watched = home / "watch"
+            watched.mkdir()
+            model = home / "tiny.gguf"
+            model.write_bytes(b"GGUF")
+            (home / "invalid.gguf").write_bytes(b"oops")
+            env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / "config")}
+            output = io.StringIO()
+            self.assertEqual(main(["--list-models", str(home)], stdout=output, environ=env), 0)
+            self.assertEqual(output.getvalue().strip(), str(model))
+            self.assertEqual(main(
+                ["--save-settings", "--watch", "~/watch", "--model", "~/tiny.gguf"],
+                stdout=io.StringIO(), environ=env,
+            ), 0)
+            state = io.StringIO()
+            self.assertEqual(main(["--show-settings"], stdout=state, environ=env), 0)
+            self.assertIn(f"model: {model}", state.getvalue())
+            self.assertIn(f"watch: {watched}", state.getvalue())
+            args = build_parser(env).parse_args(["--model", "override.gguf"])
+            self.assertEqual(_config_from_args(args, env).llama.model_path, Path("override.gguf").absolute())
+            error = io.StringIO()
+            self.assertEqual(main(
+                ["--save-settings", "--model", "~/invalid.gguf"], stderr=error, environ=env,
+            ), 1)
+            self.assertIn("GGUF", error.getvalue())
+            self.assertEqual(_config_from_args(build_parser(env).parse_args([]), env).llama.model_path, model)
+
+    def test_course_requires_an_explicit_or_saved_watch_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"HOME": directory, "XDG_CONFIG_HOME": str(Path(directory) / "config")}
+            error = io.StringIO()
+            self.assertEqual(main(["--course"], stderr=error, environ=env), 1)
+            self.assertIn("--watch", error.getvalue())
 
     def test_real_coordinator_once_accept_and_undo(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
