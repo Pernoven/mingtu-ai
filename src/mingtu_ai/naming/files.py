@@ -12,6 +12,9 @@ from .sanitize import preserved_suffix, sanitize_stem
 
 AT_FDCWD = -100
 RENAME_NOREPLACE = 1
+# Values from the macOS SDK headers <sys/fcntl.h> and <sys/stdio.h>.
+DARWIN_AT_FDCWD = -2
+DARWIN_RENAME_EXCL = 0x00000004
 
 
 class RenameError(RuntimeError):
@@ -19,7 +22,11 @@ class RenameError(RuntimeError):
 
 
 class AtomicRenameUnavailableError(RenameError):
-    """The host cannot provide Linux ``renameat2(RENAME_NOREPLACE)``."""
+    """The host cannot provide an atomic no-replace rename.
+
+    That is ``renameat2(RENAME_NOREPLACE)`` on Linux and
+    ``renameatx_np(RENAME_EXCL)`` on macOS.
+    """
 
 
 def unique_destination(source: Path, suggested_stem: str, *, index: int = 1) -> Path:
@@ -86,42 +93,60 @@ def _truncate_to_byte_limit(value: str, byte_limit: int) -> str:
     return value[:lower].rstrip("_")
 
 
+def _rename_excl_darwin(source: Path, destination: Path) -> Path:
+    """Rename on macOS with ``renameatx_np(RENAME_EXCL)``, never falling back.
+
+    A check-then-rename fallback could overwrite a file created between the
+    check and the rename, so every failure is reported instead.
+    """
+
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        renameatx_np = getattr(libc, "renameatx_np", None)
+    except (AttributeError, OSError):
+        renameatx_np = None
+
+    if renameatx_np is None:
+        raise AtomicRenameUnavailableError(
+            "atomic no-replace rename is unavailable on this macOS host"
+        )
+
+    renameatx_np.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    renameatx_np.restype = ctypes.c_int
+    # macOS defines AT_FDCWD as -2, unlike Linux's -100. The wrong value makes
+    # relative paths fail with EBADF.
+    result = renameatx_np(
+        DARWIN_AT_FDCWD,
+        os.fsencode(source),
+        DARWIN_AT_FDCWD,
+        os.fsencode(destination),
+        DARWIN_RENAME_EXCL,
+    )
+    if result == 0:
+        return destination
+
+    error_number = ctypes.get_errno()
+    # EINVAL is left to OSError because macOS also uses it for invalid paths.
+    if error_number in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}:
+        raise AtomicRenameUnavailableError(
+            "filesystem does not support atomic no-replace rename"
+        )
+    # OSError picks the matching subclass, e.g. FileExistsError for EEXIST.
+    raise OSError(error_number, os.strerror(error_number), destination)
+
+
 def rename_noreplace(source: Path | str, destination: Path | str) -> Path:
     """Atomically rename one path without replacing an existing destination.
 
-    On Linux, this uses ``renameat2(RENAME_NOREPLACE)``. On Windows, Python's
-    ``os.rename()`` natively fails with ``FileExistsError`` if the destination exists.
+    On Linux, this uses ``renameat2(RENAME_NOREPLACE)``. On macOS, it uses
+    ``renameatx_np(RENAME_EXCL)``. On Windows, Python's ``os.rename()``
+    natively fails with ``FileExistsError`` if the destination exists.
     """
 
     source = Path(source)
     destination = Path(destination)
     if sys.platform == "darwin":
-        try:
-            libc = ctypes.CDLL(None, use_errno=True)
-            renameatx_np = getattr(libc, "renameatx_np", None)
-            if renameatx_np is not None:
-                # RENAME_EXCL = 4 on macOS
-                renameatx_np.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-                renameatx_np.restype = ctypes.c_int
-                res = renameatx_np(AT_FDCWD, os.fsencode(source), AT_FDCWD, os.fsencode(destination), 4)
-                if res == 0:
-                    return destination
-                err = ctypes.get_errno()
-                if err == errno.EEXIST:
-                    raise FileExistsError(errno.EEXIST, "File exists", os.fspath(destination))
-        except FileExistsError:
-            raise
-        except Exception:
-            pass
-        if destination.exists():
-            raise FileExistsError(errno.EEXIST, "File exists", os.fspath(destination))
-        try:
-            os.rename(source, destination)
-            return destination
-        except FileExistsError:
-            raise
-        except OSError as exc:
-            raise RenameError(f"macOS safe rename failed: {exc}") from exc
+        return _rename_excl_darwin(source, destination)
 
     if sys.platform.startswith("win"):
         if destination.exists():
@@ -169,7 +194,8 @@ def rename_unique(source: Path, suggested_stem: str) -> Path:
     """Atomically rename ``source`` without ever replacing another path.
 
     Conflicts are retried as ``_2``, ``_3``, and so on. Linux ``renameat2``
-    with ``RENAME_NOREPLACE`` performs the claim and rename in one syscall.
+    with ``RENAME_NOREPLACE`` and macOS ``renameatx_np`` with ``RENAME_EXCL``
+    perform the claim and rename in one syscall.
     """
 
     source = Path(source)
