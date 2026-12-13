@@ -357,7 +357,7 @@ class DarwinListenerOwnershipTests(unittest.TestCase):
         ) as run:
             self.assertTrue(_darwin_listener_is_owned(42, "127.0.0.1", 3001))
         command = run.call_args.args[0]
-        self.assertEqual(command[0], "/usr/sbin/lsof")
+        self.assertEqual(command[0], os.fspath(Path("/usr/sbin/lsof")))
         self.assertIn("-iTCP@127.0.0.1:3001", command)
         self.assertEqual(command[command.index("-p") + 1], "42")
 
