@@ -122,7 +122,7 @@ class BatchRenamingTests(unittest.TestCase):
             db_path = root / "state" / "history.sqlite3"
 
             f1 = watch_dir / "IMG_0001.jpg"
-            f2 = watch_dir / "DOC_0002.pdf"
+            f2 = watch_dir / "DOC_0002.txt"
             f1.write_bytes(b"photo content")
             f2.write_bytes(b"doc content")
 
@@ -151,7 +151,7 @@ class BatchRenamingTests(unittest.TestCase):
             self.assertEqual(len(result.items), 2)
             suggested_names = {item.source_path.name: item.suggested_filename for item in result.items}
             self.assertEqual(suggested_names["IMG_0001.jpg"], "sunset_beach.jpg")
-            self.assertEqual(suggested_names["DOC_0002.pdf"], "financial_report.pdf")
+            self.assertEqual(suggested_names["DOC_0002.txt"], "financial_report.txt")
 
             # Accept batch (One-click batch rename)
             renamed_events = coordinator.accept_batch(result.batch_id)
@@ -161,7 +161,7 @@ class BatchRenamingTests(unittest.TestCase):
             self.assertFalse(f1.exists())
             self.assertFalse(f2.exists())
             self.assertTrue((watch_dir / "sunset_beach.jpg").exists())
-            self.assertTrue((watch_dir / "financial_report.pdf").exists())
+            self.assertTrue((watch_dir / "financial_report.txt").exists())
 
             # Undo batch (One-click batch restore)
             undo_events = coordinator.undo_batch(result.batch_id)
@@ -171,7 +171,7 @@ class BatchRenamingTests(unittest.TestCase):
             self.assertTrue(f1.exists())
             self.assertTrue(f2.exists())
             self.assertFalse((watch_dir / "sunset_beach.jpg").exists())
-            self.assertFalse((watch_dir / "financial_report.pdf").exists())
+            self.assertFalse((watch_dir / "financial_report.txt").exists())
 
     def test_batch_notification_quietness(self) -> None:
         """Verify batch operations send a single summary notification instead of a notification storm."""

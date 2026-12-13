@@ -113,6 +113,7 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("通知降級", stream.getvalue())
         self.assertIn("D-Bus unavailable", stream.getvalue())
 
+    @mock.patch("mingtu_ai.notifications.service.sys.platform", "linux")
     def test_no_desktop_session_is_unavailable_without_running_command(self) -> None:
         backend = NotifySendBackend(
             executable="/usr/bin/notify-send",
