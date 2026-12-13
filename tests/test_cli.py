@@ -25,6 +25,7 @@ class FakeCoordinator:
     error: Exception | None = None
     ran_forever = False
     closed = False
+    watch_directories = [Path("/tmp")]
 
     def __enter__(self):
         return self
@@ -203,7 +204,7 @@ class CliTests(unittest.TestCase):
         coordinator = FakeCoordinator()
         with patch("mingtu_ai.cli.create_coordinator", return_value=coordinator):
             with patch("mingtu_ai.cli.run_native_ui", return_value=9) as native:
-                code = main(["--watch", "/tmp"], environ={})
+                code = main(["--desktop", "--watch", "/tmp"], environ={})
 
         self.assertEqual(code, 9)
         native.assert_called_once_with(coordinator)
@@ -225,6 +226,8 @@ class CliTests(unittest.TestCase):
             source = watched / "notes.txt"
             target = watched / "CUDA_錯誤.txt"
             database = root / "history.sqlite3"
+            model = root / "test.gguf"
+            model.write_bytes(b"GGUF")
             suggestion_ready = threading.Event()
             content = "CUDA out of memory"
 
@@ -241,10 +244,12 @@ class CliTests(unittest.TestCase):
                 self.assertTrue(suggestion_ready.wait(timeout=5))
                 self.assertTrue(source.exists())
                 self.assertFalse(target.exists())
+                yield "unknown\n"
                 yield "pending\n"
                 yield "accept 1\n"
                 self.assertTrue(target.exists())
                 self.assertFalse(source.exists())
+                yield "\n"
                 yield "history\n"
                 yield "undo 2\n"
                 self.assertEqual(source.read_text(encoding="utf-8"), content)
@@ -266,13 +271,15 @@ class CliTests(unittest.TestCase):
             output = Output()
             with patch("mingtu_ai.cli.ApplicationCoordinator", side_effect=make_coordinator):
                 code = main(
-                    ["--course", "--watch", str(watched), "--history-db", str(database)],
+                    ["--watch", str(watched), "--model", str(model), "--history-db", str(database)],
                     stdin=Input(), stdout=output, environ={},
                 )
 
             self.assertEqual(code, 0)
             self.assertIn("#1 'notes.txt' → 'CUDA_錯誤.txt'", output.getvalue())
             self.assertIn("#2 rename success", output.getvalue())
+            self.assertIn("不認得指令", output.getvalue())
+            self.assertEqual(output.getvalue().count("復原完成 'notes.txt'"), 1)
             history = HistoryStore(database).list_recent()
             self.assertEqual([event.event_type for event in history],
                              [EventType.UNDO, EventType.RENAME, EventType.SUGGESTION])
@@ -285,7 +292,7 @@ class CliTests(unittest.TestCase):
                 "mingtu_ai.cli.run_native_ui",
                 side_effect=NativeUiUnavailable("module missing"),
             ):
-                code = main(["--watch", "/tmp"], stdout=output, stderr=error, environ={})
+                code = main(["--desktop", "--watch", "/tmp"], stdout=output, stderr=error, environ={})
 
         self.assertEqual(code, 0)
         self.assertTrue(FakeCoordinator.ran_forever)
@@ -370,6 +377,71 @@ class CliTests(unittest.TestCase):
             ), 1)
             self.assertIn("GGUF", error.getvalue())
             self.assertEqual(_config_from_args(build_parser(env).parse_args([]), env).llama.model_path, model)
+
+    def test_setup_chooses_model_by_number_without_starting_monitor(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            watched, models = root / "watch", root / "models"
+            watched.mkdir()
+            models.mkdir()
+            (models / "MMProj-f16.gguf").write_bytes(b"GGUF")
+            (models / "broken.gguf").write_bytes(b"oops")
+            model = models / "small.gguf"
+            model.write_bytes(b"GGUF")
+            env = {"HOME": str(root), "XDG_CONFIG_HOME": str(root / "config")}
+            with patch("mingtu_ai.cli.run_course_console") as run:
+                self.assertEqual(main(
+                    ["--setup"], stdin=io.StringIO(f"{watched}\n{models}\n1\n"),
+                    stdout=io.StringIO(), environ=env,
+                ), 0)
+                run.assert_not_called()
+            self.assertEqual(_config_from_args(build_parser(env).parse_args([]), env).llama.model_path, model)
+
+    def test_bare_launch_reuses_setup_and_rejects_a_stale_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            watched = root / "測試 watch"
+            watched.mkdir()
+            model = root / "tiny model.gguf"
+            model.write_bytes(b"GGUF")
+            env = {"HOME": str(root), "XDG_CONFIG_HOME": str(root / "config")}
+            output = io.StringIO()
+            self.assertEqual(main(["--show-settings"], stdout=output, environ=env), 0)
+            self.assertIn("watch: 未設定", output.getvalue())
+            self.assertEqual(main(
+                ["--setup"], stdin=io.StringIO("~/測試 watch\n~/tiny model.gguf\n"),
+                stdout=output, environ=env,
+            ), 0)
+            self.assertEqual(main([], stdin=io.StringIO("quit\n"), stdout=output, environ=env), 0)
+            self.assertIn(f"正在監控 {str(watched)!r}", output.getvalue())
+            with patch("mingtu_ai.cli.run_course_console") as run:
+                model.write_bytes(b"oops")
+                for state in ("invalid", "deleted"):
+                    if state == "deleted":
+                        model.unlink()
+                    error = io.StringIO()
+                    self.assertEqual(main([], stderr=error, environ=env), 1)
+                    self.assertIn("--setup", error.getvalue())
+                    self.assertIn(model.name, error.getvalue())
+                run.assert_not_called()
+
+    def test_setup_cancel_and_out_of_range_leave_settings_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "model.gguf").write_bytes(b"GGUF")
+            config = root / "config"
+            env = {"HOME": str(root), "XDG_CONFIG_HOME": str(config)}
+            for user_input, expected in (
+                ("\n", 0), (f"{root}\n", 0), (f"{root}\n{root}\n\n", 0),
+                (f"{root}\n{root}\n9\n", 1), (f"{root}\n{root}\nabc\n", 1),
+                (f"{root}\n{root}/invalid.txt\n", 1),
+            ):
+                with self.subTest(user_input=user_input):
+                    self.assertEqual(main(
+                        ["--setup"], stdin=io.StringIO(user_input),
+                        stdout=io.StringIO(), stderr=io.StringIO(), environ=env,
+                    ), expected)
+                    self.assertFalse(config.exists())
 
     def test_course_requires_an_explicit_or_saved_watch_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
