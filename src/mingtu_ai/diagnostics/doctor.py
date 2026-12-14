@@ -525,6 +525,7 @@ def _metal_support(gpu: Mapping[str, Any]) -> tuple[bool | None, str]:
         return False, ""
     return None, ""
 
+
 def run_doctor(
     *,
     model_path: Path | str | None = None,
