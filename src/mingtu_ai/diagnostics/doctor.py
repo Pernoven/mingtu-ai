@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 import errno
+import json
 import os
 from pathlib import Path
 import shutil
@@ -115,7 +116,14 @@ def _permission_limited(message: str) -> bool:
     return any(marker in lowered for marker in markers)
 
 
+_MACOS_SYSTEM_PROFILER = "/usr/sbin/system_profiler"
+_METAL_FAMILY_PREFIX = "spdisplays_metal"
+
+
 def check_gpu(*, runner: CommandRunner, which: Which) -> CheckResult:
+    if sys.platform == "darwin":
+        # macOS has no NVIDIA driver; llama.cpp uses the Metal backend there.
+        return check_macos_metal_gpu(runner=runner)
     executable = which("nvidia-smi")
     if not executable:
         return CheckResult("GPU", CheckStatus.FAIL, "找不到 nvidia-smi")
@@ -448,6 +456,74 @@ def check_ffmpeg(*, runner: CommandRunner, which: Which) -> CheckResult:
     status = CheckStatus.PASS if result.returncode == 0 else CheckStatus.FAIL
     return CheckResult("ffmpeg", status, summary, {"path": executable})
 
+
+def check_macos_metal_gpu(*, runner: CommandRunner) -> CheckResult:
+    """Report a Metal-capable GPU from ``system_profiler SPDisplaysDataType``.
+
+    The absolute path avoids running whatever is first on ``PATH``. Query
+    failures are warnings, not proof that the Mac has no usable GPU.
+    """
+
+    command = [_MACOS_SYSTEM_PROFILER, "SPDisplaysDataType", "-json"]
+    try:
+        result = runner(command, 10.0)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return CheckResult("GPU", CheckStatus.WARN, f"無法完成 Metal GPU 查詢：{exc}")
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip() or f"system_profiler exited {result.returncode}"
+        return CheckResult("GPU", CheckStatus.WARN, f"system_profiler 查詢失敗：{detail}")
+    try:
+        data = json.loads(result.stdout or "")
+    except ValueError:
+        return CheckResult("GPU", CheckStatus.WARN, "system_profiler 輸出不是有效的 JSON")
+
+    displays = data.get("SPDisplaysDataType") if isinstance(data, dict) else None
+    metal_gpus: list[str] = []
+    undetermined = False
+    for gpu in displays if isinstance(displays, list) else []:
+        if not isinstance(gpu, dict):
+            undetermined = True
+            continue
+        name = gpu.get("sppci_model") or gpu.get("_name") or "未知 GPU"
+        supported, version = _metal_support(gpu)
+        if supported is None:
+            undetermined = True
+        elif supported:
+            metal_gpus.append(f"{name}（Metal {version}）" if version else f"{name}（Metal）")
+
+    if metal_gpus:
+        return CheckResult(
+            "GPU",
+            CheckStatus.PASS,
+            "、".join(metal_gpus),
+            {"tool": _MACOS_SYSTEM_PROFILER, "backend": "metal"},
+        )
+    if undetermined or not isinstance(displays, list) or not displays:
+        return CheckResult(
+            "GPU", CheckStatus.WARN, "system_profiler 沒有提供 Metal 支援資訊，無法判定"
+        )
+    return CheckResult("GPU", CheckStatus.FAIL, "找不到支援 Metal 的 GPU")
+
+
+def _metal_support(gpu: Mapping[str, Any]) -> tuple[bool | None, str]:
+    """Return (supported, version) for one GPU; ``None`` means unknown.
+
+    Newer macOS reports ``spdisplays_mtlgpufamilysupport`` (for example
+    ``spdisplays_metal4``). Older releases report ``spdisplays_metal`` as
+    ``spdisplays_supported`` or a ``spdisplays_metalfamily_*`` value.
+    """
+
+    family = gpu.get("spdisplays_mtlgpufamilysupport")
+    if isinstance(family, str) and family.startswith(_METAL_FAMILY_PREFIX):
+        return True, family[len(_METAL_FAMILY_PREFIX):]
+    legacy = gpu.get("spdisplays_metal")
+    if isinstance(legacy, str):
+        if legacy == "spdisplays_supported" or legacy.startswith("spdisplays_metalfamily"):
+            return True, ""
+        return False, ""
+    if isinstance(family, str):
+        return False, ""
+    return None, ""
 
 def run_doctor(
     *,

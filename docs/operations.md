@@ -9,7 +9,7 @@ cd /path/to/命圖AI
 
 `--doctor` 會實際檢查：
 
-- `nvidia-smi` 可執行與 GPU query。
+- GPU：Linux／Windows 檢查 `nvidia-smi` 可執行與 GPU query；macOS 以 `/usr/sbin/system_profiler SPDisplaysDataType -json` 確認支援 Metal 的 GPU，無法判定時為 `WARN`。
 - 指定的 `llama-server --version`。
 - 模型路徑、一般檔案、讀取權限與 `GGUF` file header；若指定 `--mmproj`，projector 也必須是可讀的一般檔案且具有 `GGUF` 檔頭。
 - KDE / Freedesktop notification service 與 `actions` capability。
