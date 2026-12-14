@@ -1,17 +1,25 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import base64
+import io
 import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 
+from mingtu_ai.app import ApplicationCoordinator
+from mingtu_ai.cli import main
 from mingtu_ai.config import LlamaServerConfig, ProviderConfig
+from mingtu_ai.course import CourseConsole
+from mingtu_ai.history import EventType, HistoryStore
+from mingtu_ai.notifications import NotificationService
+from mingtu_ai.runtime import ListenerOwnershipError
 from mingtu_ai.models import AnalysisInput, NamingSuggestion
 from mingtu_ai.providers import LocalGemmaProvider, ProviderError
 from mingtu_ai.providers.local_gemma import ProviderInputError
@@ -145,6 +153,170 @@ class ProviderTests(unittest.TestCase):
             )
             self.assertFalse(captured["stream"])
             client.close()
+
+    def test_retry_budget_is_shared_and_stable_errors_do_not_retry(self) -> None:
+        item = AnalysisInput(source_path=Path("test.txt"), mime_type="text/plain", kind="text")
+        valid = httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(VALID_CONTENT)}}]})
+        malformed = httpx.Response(200, content=b"not-json")
+        incomplete = httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+        for first, second, success in (
+            (incomplete, valid, True),
+            (httpx.ConnectError("offline"), valid, True),
+            (httpx.ConnectTimeout("connecting"), malformed, False),
+            (malformed, httpx.ConnectError("offline"), False),
+            (httpx.ReadTimeout("waiting"), None, False),
+            (httpx.WriteTimeout("sending"), None, False),
+            (httpx.Response(400), None, False),
+            (httpx.Response(503), None, False),
+        ):
+            with self.subTest(first=first, second=second):
+                handler = Mock(side_effect=[first, second])
+                with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+                    provider = LocalGemmaProvider(FakeRuntime(), client=client)
+                    if success:
+                        self.assertEqual(provider.analyze(item).confidence, 0.92)
+                    else:
+                        with self.assertRaises(ProviderError) as failure:
+                            provider.analyze(item)
+                        details = failure.exception.details
+                        self.assertEqual(details["attempt_count"], handler.call_count)
+                        if isinstance(first, httpx.Response) and first.status_code >= 400:
+                            self.assertEqual(details["attempts"][0]["http_status"], first.status_code)
+                    self.assertEqual(handler.call_count, 1 if second is None else 2)
+
+    def test_retry_uses_only_remaining_request_time(self) -> None:
+        item = AnalysisInput(source_path=Path("x"), mime_type="text/plain", kind="text")
+        for elapsed, expected in ((3, [5, 2]), (5, [5])):
+            with self.subTest(elapsed=elapsed), patch("mingtu_ai.providers.local_gemma.time") as clock:
+                clock.monotonic.side_effect = [0, elapsed, elapsed, elapsed]
+                client = Mock()
+                client.post.return_value.json.return_value = {}
+                provider = LocalGemmaProvider(FakeRuntime(), ProviderConfig(request_timeout_seconds=5),
+                                              client=client)
+                with self.assertRaises(ProviderError):
+                    provider.analyze(item)
+                self.assertEqual([c.kwargs["timeout"] for c in client.post.call_args_list], expected)
+
+    def test_retry_rechecks_listener_before_sending(self) -> None:
+        runtime = FakeRuntime()
+        runtime.job = Mock(side_effect=[nullcontext(), ListenerOwnershipError("not owned")])
+        handler = Mock(return_value=httpx.Response(200, json={"choices": []}))
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            provider = LocalGemmaProvider(runtime, client=client)
+            with self.assertRaises(ProviderError) as failure:
+                provider.analyze(AnalysisInput(source_path=Path("x"), mime_type="text/plain", kind="text"))
+        self.assertEqual([step["code"] for step in failure.exception.details["attempts"]],
+                         ["missing_content", "listener_ownership"])
+        self.assertNotIn("not owned", str(failure.exception))
+        self.assertEqual(runtime.job.call_count, 2)
+        handler.assert_called_once()
+
+    def test_resident_png_recovers_or_reports_one_final_failure(self) -> None:
+        for outcome in ("success", "schema_validation", "read_timeout"):
+            with self.subTest(outcome=outcome):
+                self._check_png_analysis(outcome=outcome, once=False)
+
+    def test_once_reports_exhausted_format_failure_without_raw_response(self) -> None:
+        self._check_png_analysis(outcome="schema_validation", once=True)
+
+    def _check_png_analysis(self, *, outcome: str, once: bool) -> None:
+        recovered = outcome == "success"
+        # Synthetic 1x1 PNG; use the actual CLI, queue, adapter, provider and SQLite.
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8A"
+            "AQUBAScY42YAAAAASUVORK5CYII="
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            watch = root / "watch"
+            watch.mkdir()
+            source = watch / "test.png"
+            source.write_bytes(png)
+            db = root / "history.sqlite3"
+            stop = threading.Event()
+            runtime = FakeRuntime()
+            notices = Mock(spec=NotificationService)
+            requests = []
+
+            def respond(request):
+                requests.append(request.content)
+                if len(requests) == 1:
+                    return httpx.Response(200, content=b"private-response")
+                notices.notify_error.assert_not_called()
+                if outcome == "read_timeout":
+                    raise httpx.ReadTimeout("private-response")
+                content = json.dumps(VALID_CONTENT if recovered else {"private-response": 1})
+                return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+            class SingleEvent:
+                def poll(self, timeout):
+                    stop.set()
+                    return [source]
+
+            def make_coordinator(**options):
+                return ApplicationCoordinator(
+                    **options,
+                    runtime_factory=lambda: nullcontext(runtime),
+                    provider_factory=lambda rt: LocalGemmaProvider(rt, client=client),
+                    monitor_factory=lambda _: nullcontext(SingleEvent()),
+                )
+
+            def resident(coordinator, *, show_windows):
+                self.assertFalse(show_windows)
+                coordinator.run_forever(stop)
+                self.assertEqual(len(coordinator.list_pending_proposals()), int(recovered))
+                return 0
+
+            error = io.StringIO()
+            mode = ["--once", str(source)] if once else ["--start-minimized"]
+            with (
+                httpx.Client(transport=httpx.MockTransport(respond)) as client,
+                patch("mingtu_ai.cli.NotificationService", return_value=notices),
+                patch("mingtu_ai.cli.ApplicationCoordinator", side_effect=make_coordinator),
+                patch("mingtu_ai.cli.run_native_ui", side_effect=resident),
+                patch("mingtu_ai.providers.local_gemma.read_bounded", wraps=real_read_bounded) as read,
+            ):
+                code = main(
+                    [*mode, "--watch", str(watch), "--history-db", str(db)],
+                    environ={"HOME": directory}, stderr=error,
+                )
+                read.assert_called_once()
+            self.assertEqual(code, 1 if once else 0)
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(requests[0], requests[1])
+            self.assertEqual(runtime.jobs, 2)
+            self.assertEqual(len(list(watch.iterdir())), 1)
+            self.assertEqual(source.read_bytes(), png)
+            events = HistoryStore(db).list_recent()
+            expected = EventType.SUGGESTION if recovered else EventType.FAILURE
+            self.assertEqual([e.event_type for e in events], [expected])
+            self.assertEqual(notices.notify_suggestion.call_count, int(recovered))
+            if recovered:
+                notices.notify_error.assert_not_called()
+            else:
+                notices.notify_error.assert_called_once_with(events[0].message)
+                self.assertIn("已嘗試 2 次", events[0].message)
+                self.assertEqual(events[0].metadata, {
+                    "operation": "analysis",
+                    "attempt_count": 2,
+                    "attempts": [
+                        {"attempt": 1, "stage": "response", "code": "response_json"},
+                        {"attempt": 2, "stage": "request" if outcome == "read_timeout" else "response",
+                         "code": outcome},
+                    ],
+                })
+                history = io.StringIO()
+                console = CourseConsole(Mock(history=HistoryStore(db)), stdin=io.StringIO(),
+                                        stdout=history, monitor_failed=threading.Event())
+                console.do_history("")
+                self.assertIn("已嘗試 2 次", history.getvalue())
+            diagnostics = repr(events[0].metadata) + str(events[0].message) + error.getvalue()
+            self.assertNotIn("private-response", diagnostics)
+            self.assertNotIn(str(source), diagnostics)
+            if once:
+                self.assertIn("--once", error.getvalue())
+            else:
+                self.assertEqual(error.getvalue(), "")
 
     def test_invalid_contract_raises_and_never_changes_source(self) -> None:
         def handler(_request: httpx.Request) -> httpx.Response:

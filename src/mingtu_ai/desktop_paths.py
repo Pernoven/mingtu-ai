@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
+from tempfile import NamedTemporaryFile
 from urllib.parse import unquote, urlparse
 
 
@@ -19,9 +21,6 @@ _XDG_PICTURES_ASSIGNMENT = re.compile(
     r")\s*(?:#.*)?$"
 )
 _DOUBLE_QUOTE_ESCAPE = re.compile(r"\\([\\\"$`])")
-
-
-import sys
 
 
 def home_directory(environ: os._Environ[str] | dict[str, str]) -> Path:
@@ -163,44 +162,64 @@ def user_config_path(environ: os._Environ[str] | dict[str, str] | None = None) -
     return xdg_config_home(env) / "mingtu-ai" / "config.json"
 
 
+def load_user_settings(environ, *, strict: bool = False) -> dict:
+    """Read the shared config without modifying it."""
+    path = user_config_path(environ)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("settings file must contain a JSON object")
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return {}
+
+
+def update_user_settings(values: dict, environ) -> Path:
+    """Merge setting fields and replace the config only after a complete write."""
+    path = user_config_path(environ)
+    payload = load_user_settings(environ, strict=True) | values
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=".config-", delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return path
+
+
 def load_user_watch_directories(
     environ: os._Environ[str] | dict[str, str] | None = None,
 ) -> list[Path]:
-    """Load previously saved user watch directories if valid and non-empty."""
-    path = user_config_path(environ)
-    if not path.is_file():
+    """Load valid watch directories from the shared config."""
+    raw_dirs = load_user_settings(environ).get("watch_directories", [])
+    if not isinstance(raw_dirs, list):
         return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        raw_dirs = data.get("watch_directories", [])
-        if not isinstance(raw_dirs, list):
-            return []
-        result: list[Path] = []
-        for item in raw_dirs:
-            if isinstance(item, str) and item.strip():
-                candidate = Path(item).expanduser().absolute()
-                if candidate.is_dir() and not candidate.is_symlink():
-                    if candidate not in result:
-                        result.append(candidate)
-        return result
-    except (OSError, json.JSONDecodeError):
-        return []
+    result: list[Path] = []
+    for item in raw_dirs:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        try:
+            candidate = Path(item).expanduser().absolute()
+            if candidate.is_dir() and not candidate.is_symlink() and candidate not in result:
+                result.append(candidate)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return result
 
 
 def save_user_watch_directories(
     directories: Sequence[Path | str],
     environ: os._Environ[str] | dict[str, str] | None = None,
 ) -> None:
-    """Persist user watch directories list safely to config.json."""
-    path = user_config_path(environ)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    paths_str = [
-        str(Path(d).expanduser().absolute())
-        for d in directories
-        if str(d).strip()
-    ]
-    payload = {"watch_directories": paths_str}
-    temp_path = path.with_suffix(".json.tmp")
-    temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    temp_path.replace(path)
-
+    paths = [str(Path(item).expanduser().absolute()) for item in directories if str(item).strip()]
+    update_user_settings({"watch_directories": paths}, environ)

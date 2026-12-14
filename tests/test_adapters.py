@@ -28,6 +28,7 @@ from mingtu_ai.adapters.subprocesses import (
 
 
 class BoundedSubprocessTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc/self/fd")
     def test_child_reads_inherited_descriptor_after_path_swap(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -228,6 +229,7 @@ class AdapterTests(unittest.TestCase):
                 self.assertIn("folder/report.txt", adapted.text or "")
             self.assertFalse((root / "folder").exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc/self/fd")
     def test_pdf_derived_page_is_deleted_after_context(self) -> None:
         with TemporaryDirectory() as directory:
             pdf = Path(directory) / "sample.pdf"
@@ -268,6 +270,7 @@ class AdapterTests(unittest.TestCase):
                     self.assertTrue(derived.exists())
                 self.assertFalse(derived.exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc/self/fd")
     def test_video_probe_and_representative_frame(self) -> None:
         with TemporaryDirectory() as directory:
             video = Path(directory) / "clip.mp4"
@@ -301,6 +304,7 @@ class AdapterTests(unittest.TestCase):
                     frame = adapted.image_paths[0]
                 self.assertFalse(frame.exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc/self/fd")
     def test_pdf_and_ffprobe_report_generation_time_output_limits(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -328,6 +332,21 @@ class AdapterTests(unittest.TestCase):
 
                 with registry.open(media) as adapted:
                     self.assertIn("ffprobe stdout exceeded", " ".join(adapted.warnings))
+
+    @unittest.skipIf(sys.platform.startswith("linux"), "non-Linux capability check")
+    def test_external_pdf_reader_refuses_to_pass_input_without_secure_descriptor(self) -> None:
+        with TemporaryDirectory() as directory:
+            pdf = Path(directory) / "sample.pdf"
+            pdf.write_bytes(b"%PDF-1.4\n")
+            registry = FileAdapterRegistry()
+            with (
+                patch("mingtu_ai.adapters.registry.shutil.which", return_value="/fake/reader"),
+                patch.object(registry, "_capture") as capture,
+                self.assertRaisesRegex(AdapterError, "/proc/self/fd"),
+            ):
+                with registry.open(pdf):
+                    self.fail("unsupported external reader opened the input")
+            capture.assert_not_called()
 
     def test_image_and_unknown_metadata_fallback(self) -> None:
         with TemporaryDirectory() as directory:

@@ -13,8 +13,12 @@ import struct
 import sys
 import time
 from types import TracebackType
+from typing import TYPE_CHECKING
 
 from .policy import EventDeduplicator, OwnedMoveSuppressor, _snapshot, should_ignore
+
+if TYPE_CHECKING:
+    from .polling import PolledWatcher
 
 
 IN_CLOSE_WRITE = 0x00000008
@@ -237,7 +241,7 @@ class FileEventMonitor:
 
     def __init__(
         self,
-        watcher: InotifyWatcher,
+        watcher: InotifyWatcher | PolledWatcher,
         *,
         stable_interval: float = 0.15,
         stable_rounds: int = 2,
