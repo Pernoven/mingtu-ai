@@ -21,6 +21,8 @@ from mingtu_ai.watcher import (
     FileEventMonitor,
     InotifyWatcher,
     OwnedMoveSuppressor,
+    PolledWatcher,
+    create_watcher,
     WatchInvalidatedError,
     WatchOverflowError,
 )
@@ -415,6 +417,12 @@ class IntegrationTests(unittest.TestCase):
             )
 
     def test_accept_and_undo_move_events_are_not_reanalyzed(self) -> None:
+        self._check_owned_moves(create_watcher)
+
+    def test_polled_accept_and_undo_are_not_reanalyzed(self) -> None:
+        self._check_owned_moves(lambda paths: PolledWatcher(paths, poll_interval=0.01))
+
+    def _check_owned_moves(self, watcher_factory) -> None:
         with (
             tempfile.TemporaryDirectory() as temporary,
             tempfile.TemporaryDirectory() as state_directory,
@@ -425,7 +433,7 @@ class IntegrationTests(unittest.TestCase):
             store = HistoryStore(Path(state_directory) / "history.sqlite3")
             suppressor = OwnedMoveSuppressor()
 
-            with InotifyWatcher([root]) as watcher:
+            with watcher_factory([root]) as watcher:
                 monitor = FileEventMonitor(
                     watcher,
                     stable_interval=0.001,
@@ -453,8 +461,7 @@ class IntegrationTests(unittest.TestCase):
                     rename = coordinator.accept(task.result)
                     self.assertIsNotNone(rename)
 
-                    # The accepted rename produces IN_MOVED_TO, but it belongs
-                    # to this coordinator and must not enter the queue again.
+                    # An owned rename must not enter the queue again.
                     self.assertEqual(monitor.poll(1), [])
                     assert rename is not None
                     undo = coordinator.undo(rename.id)

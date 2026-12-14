@@ -16,19 +16,22 @@ from mingtu_ai.config import resolve_llama_server_path
 from mingtu_ai.course import CourseNotificationBackend, run_course_console
 from mingtu_ai.desktop_paths import (
     home_directory,
+    load_user_settings,
     load_user_watch_directories,
     macos_default_screenshot_directory,
     macos_screenshot_directory,
+    update_user_settings,
     spectacle_screenshot_directory,
 )
-from mingtu_ai.diagnostics import run_doctor
+from mingtu_ai.diagnostics import CheckStatus, run_doctor
+from mingtu_ai.diagnostics.doctor import check_mmproj, check_model
 from mingtu_ai.history import HistoryStore
 from mingtu_ai.notifications import NotificationService
 from mingtu_ai.runtime.instance import ResidentAlreadyRunning, resident_lock
 from mingtu_ai.ui import NativeUiUnavailable, run_native_ui
 
 
-def _default_watch_directories(environ: dict[str, str] | os._Environ[str]) -> list[Path]:
+def _default_watch_directories(environ: dict[str, str] | os._Environ[str], *, course: bool = False) -> list[Path]:
     configured = environ.get("MINGTU_AI_WATCH_DIRS", "")
     if configured:
         home = home_directory(environ)
@@ -40,6 +43,8 @@ def _default_watch_directories(environ: dict[str, str] | os._Environ[str]) -> li
     saved = load_user_watch_directories(environ)
     if saved:
         return saved
+    if course:
+        return []
     if sys.platform == "darwin":
         return [macos_screenshot_directory(environ)]
     return [spectacle_screenshot_directory(environ)]
@@ -64,9 +69,13 @@ def _ensure_macos_default_screenshot_directory(
 
 
 def _default_history_path(environ: dict[str, str] | os._Environ[str]) -> Path:
-    state_home = environ.get("XDG_STATE_HOME")
     home = home_directory(environ)
-    root = _expand_path(state_home, home) if state_home else home / ".local" / "state"
+    configured = environ.get("XDG_STATE_HOME")
+    root = Path(configured) if configured else None
+    if root is None or not root.is_absolute():
+        root = home / ".local" / "state"
+        if sys.platform == "darwin":
+            root = home / "Library" / "Application Support"
     return root / "mingtu-ai" / "history.sqlite3"
 
 
@@ -84,13 +93,18 @@ def build_parser(
 ) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mingtu-ai",
-        description="KDE 本地檔案命名助手",
+        description="命圖 AI：本機檔案命名助手",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", metavar="FILE", type=Path, help="分析一個檔案後結束")
     mode.add_argument("--batch", "--batch-dir", metavar="DIR", type=Path, help="批次重命名指定資料夾內的所有檔案")
     mode.add_argument("--doctor", action="store_true", help="檢查本地執行環境")
-    mode.add_argument("--course", action="store_true", help="在終端展示監控、改名確認與復原")
+    mode.add_argument("--course", action="store_true", help="啟動終端操作介面（預設）")
+    mode.add_argument("--desktop", action="store_true", help="明確開啟舊版桌面介面")
+    mode.add_argument("--setup", action="store_true", help="互動選擇監控資料夾與本機模型")
+    mode.add_argument("--list-models", metavar="DIR", type=Path, help="列出資料夾內可讀的本機 GGUF")
+    mode.add_argument("--save-settings", action="store_true", help="驗證並儲存本次指定的設定")
+    mode.add_argument("--show-settings", action="store_true", help="顯示目前生效的設定")
     mode.add_argument(
         "--resolve-ollama",
         metavar="MODEL",
@@ -109,18 +123,18 @@ def build_parser(
     parser.add_argument(
         "--model",
         type=Path,
-        default=Path(environ["MINGTU_AI_MODEL"]).expanduser()
-        if environ.get("MINGTU_AI_MODEL")
-        else None,
         help="本地 GGUF 模型路徑（或 MINGTU_AI_MODEL）",
     )
-    parser.add_argument(
+    projector = parser.add_mutually_exclusive_group()
+    projector.add_argument(
         "--mmproj",
         type=Path,
-        default=Path(environ["MINGTU_AI_MMPROJ"]).expanduser()
-        if environ.get("MINGTU_AI_MMPROJ")
-        else None,
         help="選用的 llama.cpp multimodal projector",
+    )
+    projector.add_argument(
+        "--clear-mmproj",
+        action="store_true",
+        help="搭配 --save-settings 或 --setup 清除已儲存的投影檔路徑，不刪除檔案",
     )
     parser.add_argument(
         "--llama-server",
@@ -152,14 +166,24 @@ def build_parser(
     return parser
 
 
+def _setting_path(value, key, environ, variable="") -> Path | None:
+    if value is None:
+        saved = load_user_settings(environ).get(key)
+        value = environ.get(variable) or (saved if isinstance(saved, str) else None)
+    return _expand_path(value, home_directory(environ)).absolute() if value else None
+
+
 def _config_from_args(
     args: argparse.Namespace, environ: dict[str, str] | os._Environ[str],
 ) -> AppConfig:
     return AppConfig(
         llama=LlamaServerConfig(
-            binary=resolve_llama_server_path(args.llama_server, environ=environ),
-            model_path=args.model.expanduser().absolute() if args.model else None,
-            mmproj_path=args.mmproj.expanduser().absolute() if args.mmproj else None,
+            binary=resolve_llama_server_path(
+                _setting_path(args.llama_server, "llama_server", environ, "MINGTU_AI_LLAMA_SERVER"),
+                environ=environ,
+            ),
+            model_path=_setting_path(args.model, "model", environ, "MINGTU_AI_MODEL"),
+            mmproj_path=_setting_path(args.mmproj, "mmproj", environ, "MINGTU_AI_MMPROJ"),
         )
     )
 
@@ -168,13 +192,13 @@ def _watch_directories(
     args: argparse.Namespace,
     environ: dict[str, str] | os._Environ[str],
 ) -> list[Path]:
-    selected = args.watch if args.watch is not None else _default_watch_directories(environ)
-    return [path.expanduser().absolute() for path in selected]
+    selected = args.watch if args.watch is not None else _default_watch_directories(environ, course=args.course)
+    home = home_directory(environ)
+    return [_expand_path(path, home).absolute() for path in selected]
 
 
 def _history_path(args: argparse.Namespace, environ: dict[str, str] | os._Environ[str]) -> Path:
-    selected = args.history_db or _default_history_path(environ)
-    return selected.expanduser().absolute()
+    return _setting_path(args.history_db, "history_db", environ) or _default_history_path(environ)
 
 
 def _validate_history_location(
@@ -194,21 +218,149 @@ def _validate_history_location(
             )
 
 
+def _validate_server(path: Path | None) -> None:
+    if path is None or not path.is_file() or not os.access(path, os.X_OK):
+        location = path if path is not None else "PATH"
+        raise ValueError(f"找不到可執行的 llama-server（{location}）。請用 --llama-server 指定執行檔。")
+
+
+def _is_projector(path: Path) -> bool:
+    # Projectors are GGUF files too, but cannot serve as the main model.
+    return path.name.casefold().startswith("mmproj")
+
+
+def _validate_model(path: Path | None, *, projector: bool = False) -> None:
+    if projector:
+        if path is None:
+            return
+        result = check_mmproj(path)
+        if result.status == CheckStatus.FAIL:
+            raise ValueError(
+                f"{result.summary}。請用 --mmproj 指定有效的投影檔，"
+                "或用 --save-settings --clear-mmproj 清除已儲存的路徑。"
+            )
+        return
+    if path is not None and _is_projector(path):
+        raise ValueError("請用 --model 指定主模型，投影檔請另用 --mmproj 指定。")
+    result = check_model(path)
+    if result.status == CheckStatus.FAIL:
+        raise ValueError(f"{result.summary}。請用 --setup 重新選擇本機 GGUF。")
+    if result.status == CheckStatus.WARN and path is not None:
+        # Ollama blobs have no .gguf suffix, so check_model skips the header.
+        with path.open("rb") as stream:
+            if stream.read(4) != b"GGUF":
+                raise ValueError(f"GGUF 檔頭無效：{path}。請用 --setup 重新選擇本機 GGUF。")
+
+
 def create_coordinator(
     args: argparse.Namespace,
     *,
     environ: dict[str, str] | os._Environ[str] = os.environ,
     notifications: NotificationService | None = None,
+    watch_directories: Sequence[Path] | None = None,
 ) -> ApplicationCoordinator:
-    watch_directories = _watch_directories(args, environ)
+    """Build the coordinator; pass ``watch_directories`` already resolved by the caller."""
+
+    if watch_directories is None:
+        watch_directories = _watch_directories(args, environ)
+    watch_directories = list(watch_directories)
+    config = _config_from_args(args, environ)
+    if args.course:
+        if not watch_directories:
+            raise ValueError("首次使用請執行 --setup，或用 --watch 指定監控資料夾")
+        _validate_model(config.llama.model_path)
+        _validate_model(config.llama.mmproj_path, projector=True)
+        _validate_server(config.llama.binary)
     history_path = _history_path(args, environ)
     _validate_history_location(history_path, watch_directories)
     return ApplicationCoordinator(
-        config=_config_from_args(args, environ),
+        config=config,
         watch_directories=watch_directories,
         history=HistoryStore(history_path),
         notifications=notifications or NotificationService(),
     )
+
+
+def _local_models(directory: Path) -> list[Path]:
+    return [
+        path for path in sorted(directory.iterdir())
+        if path.suffix.casefold() == ".gguf" and not _is_projector(path)
+        and check_model(path).status == CheckStatus.PASS
+    ]
+
+
+def _prompt_course_setup(args: argparse.Namespace, environ, stdin: TextIO, out: TextIO) -> None:
+    """Collect paths only; --save-settings shares the same validation and write."""
+
+    def prompt(label: str) -> str:
+        print(f"{label}（空白取消）：", end=" ", file=out, flush=True)
+        answer = stdin.readline().strip()
+        if not answer:
+            raise EOFError
+        return answer
+
+    if args.watch is None:
+        args.watch = [Path(prompt("監控資料夾"))]
+    selection = args.model or prompt("GGUF 模型檔或存放模型的資料夾")
+    model = _expand_path(selection, home_directory(environ)).absolute()
+    if model.is_dir():
+        choices = {str(i): path for i, path in enumerate(_local_models(model), 1)}
+        if not choices:
+            raise ValueError("此資料夾沒有可讀的 GGUF 主模型")
+        for number, candidate in choices.items():
+            print(f"{number}. {candidate.name!r}", file=out)
+        choice = prompt("選擇模型編號")
+        if choice not in choices:
+            raise ValueError("請輸入列表中的模型編號")
+        model = choices[choice]
+    if model.suffix.casefold() != ".gguf":
+        raise ValueError("請選擇 .gguf 主模型；投影檔請另用 --mmproj 指定")
+    args.model = model
+
+
+def _settings_command(args, environ, out: TextIO) -> bool:
+    if args.list_models is not None:
+        directory = _expand_path(args.list_models, home_directory(environ)).absolute()
+        print("\n".join(map(str, _local_models(directory))) or "找不到可讀的 GGUF。", file=out)
+        return True
+    if args.setup or args.save_settings:
+        values = {"mmproj": None} if args.clear_mmproj else {}
+        watches = _watch_directories(args, environ)
+        if args.watch is not None:
+            if any(not path.is_dir() or path.is_symlink() for path in watches):
+                raise ValueError("--watch 必須是已存在且不是符號連結的資料夾")
+            values["watch_directories"] = list(dict.fromkeys(map(str, watches)))
+        _validate_history_location(_history_path(args, environ), watches)
+        for key in ("model", "mmproj", "llama_server", "history_db"):
+            raw = getattr(args, key)
+            if raw is None:
+                continue
+            path = _expand_path(raw, home_directory(environ)).absolute()
+            if key in ("model", "mmproj"):
+                _validate_model(path, projector=key == "mmproj")
+            elif key == "llama_server":
+                _validate_server(path)
+            elif key == "history_db" and path.is_dir():
+                raise ValueError("--history-db 必須是檔案路徑")
+            values[key] = str(path)
+        if not values:
+            raise ValueError("請搭配 --watch、--model 或其他路徑參數")
+        print(f"已儲存設定：{update_user_settings(values, environ)}", file=out)
+        if args.setup:
+            print("再次啟動時不需加參數，即可開始監控。", file=out)
+        return True
+    if args.show_settings:
+        llama = _config_from_args(args, environ).llama
+        for name, value in (
+            ("watch", ", ".join(map(str, _watch_directories(args, environ)))),
+            ("model", llama.model_path),
+            ("mmproj", llama.mmproj_path),
+            ("llama-server", llama.binary),
+            ("history-db", _history_path(args, environ)),
+        ):
+            print(f"{name}: {value or '未設定'}", file=out)
+        return True
+    return False
 
 
 def main(
@@ -221,8 +373,11 @@ def main(
 ) -> int:
     out = stdout or sys.stdout
     err = stderr or sys.stderr
+    input_stream = stdin or sys.stdin
     parser = build_parser(environ)
     args = parser.parse_args(argv)
+    if args.clear_mmproj and not (args.save_settings or args.setup):
+        parser.error("--clear-mmproj 必須搭配 --save-settings 或 --setup")
 
     if args.resolve_ollama is not None:
         # Keep Ollama optional for normal startup and share one implementation
@@ -239,14 +394,29 @@ def main(
             environ=environ,
         )
 
-    watches = _watch_directories(args, environ)
+    if not (args.once or args.batch or args.doctor or args.desktop or args.headless or args.start_minimized):
+        args.course = True
+
+    try:
+        if args.setup:
+            try:
+                _prompt_course_setup(args, environ, input_stream, out)
+            except (EOFError, KeyboardInterrupt):
+                print("已取消，設定未變更。", file=out)
+                return 0
+        if _settings_command(args, environ, out):
+            return 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"命圖 AI 設定錯誤：{exc}", file=err)
+        return 1
 
     if args.doctor:
+        llama = _config_from_args(args, environ).llama
         report = run_doctor(
-            model_path=args.model,
-            mmproj_path=args.mmproj,
-            llama_server_path=args.llama_server,
-            watch_directories=watches,
+            model_path=llama.model_path,
+            mmproj_path=llama.mmproj_path,
+            llama_server_path=llama.binary,
+            watch_directories=_watch_directories(args, environ),
             host="127.0.0.1",
             port=3001,
             environ=environ,
@@ -261,17 +431,31 @@ def main(
         with ExitStack() as stack:
             if args.single_instance and not (args.once or args.batch):
                 stack.enter_context(resident_lock(environ))
-            if not (args.once or args.batch):
+            # Resolve the watch folders once per start so that the folder we
+            # create, the folder the coordinator watches and the folder shown
+            # to the user are always the same (issue #8).
+            if args.once or args.batch:
+                watch_kwargs = {}
+            else:
+                watches = _watch_directories(args, environ)
                 _ensure_macos_default_screenshot_directory(watches, environ)
+                watch_kwargs = {"watch_directories": watches}
             if args.course:
                 notifications = NotificationService(CourseNotificationBackend(out))
                 coordinator = stack.enter_context(
-                    create_coordinator(args, environ=environ, notifications=notifications)
+                    create_coordinator(
+                        args,
+                        environ=environ,
+                        notifications=notifications,
+                        **watch_kwargs,
+                    )
                 )
-                run_course_console(coordinator, stdin=stdin or sys.stdin, stdout=out)
+                run_course_console(coordinator, stdin=input_stream, stdout=out)
                 return 0
 
-            coordinator = stack.enter_context(create_coordinator(args, environ=environ))
+            coordinator = stack.enter_context(
+                create_coordinator(args, environ=environ, **watch_kwargs)
+            )
             if args.once is not None:
                 proposal = coordinator.analyze_once(args.once)
                 payload = {
@@ -323,7 +507,7 @@ def main(
                 except NativeUiUnavailable as exc:
                     print(f"命圖 AI 原生 UI 不可用：{exc}；改以 headless 模式執行。", file=err)
 
-            print("命圖 AI 開始監控（headless）：" + ", ".join(map(str, watches)), file=out)
+            print("命圖 AI 開始監控（headless）：" + ", ".join(map(str, coordinator.watch_directories)), file=out)
             try:
                 coordinator.run_forever()
             except KeyboardInterrupt:

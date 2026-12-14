@@ -6,6 +6,7 @@ from .worker import (
     QueueCapacityError,
     QueueTask,
     SingleWorkerQueue,
+    TaskFailure,
     TaskState,
 )
 
@@ -15,5 +16,6 @@ __all__ = [
     "QueueCapacityError",
     "QueueTask",
     "SingleWorkerQueue",
+    "TaskFailure",
     "TaskState",
 ]

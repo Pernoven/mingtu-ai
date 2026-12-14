@@ -9,12 +9,14 @@
 
 [English README](README.md) | 繁體中文說明
 
-命圖 AI 是在 Linux 上執行的本地檔案命名助手。它監控新檔案，按需啟動本機模型產生檔名建議，再由使用者決定要接受、修改後接受或忽略。改名後也可以從歷史紀錄復原。
+命圖 AI 監控指定資料夾，由本機模型建議容易搜尋的檔名。預設使用 Python 互動式終端。你可以接受或忽略建議，再從歷史紀錄復原已確認的改名。
+
+[隔離測試與程式碼導讀](docs/python-course.md) · [功能分工與 15 分鐘影片分鏡](docs/course-delivery.md)
 
 ## 工作流程示意
 
 ```text
-Linux 資料夾收到新檔案（inotify）
+監控資料夾收到新檔案（Linux：inotify；macOS：輪詢）
   │
   ├──► 穩定性偵測與單一佇列 (Single Worker Queue)
   │
@@ -24,14 +26,14 @@ Linux 資料夾收到新檔案（inotify）
   │
   ├──► 嚴格 JSON 結構化檔名建議
   │
-  └──► 桌面通知 / 原生 UI 決策 (Accept / Edit / Ignore / Undo)
+  └──► Python 終端操作（查看、接受、忽略、復原）
 ```
 
 ## 目前狀態
 
-目前是開發版，常駐流程已在 CachyOS 與 KDE Plasma 6 實測。Linux 上可以使用終端、Qt 視窗或 KDE 桌面通知。Windows 和 macOS 是同一套 Python 應用的後續支援目標，常駐監控、檔案處理及改名復原仍待完整驗收。 [Linux 常駐驗證紀錄](docs/validation/resident/validation.md)
+課堂目標為 CachyOS 與 macOS。[既有 CachyOS／KDE 驗證](docs/validation/resident/validation.md)涵蓋舊版桌面流程。Mac 實機搭配本地模型的完整 CLI 流程尚未驗收，CI 通過不等同實測。
 
-## Linux 快速開始
+## 快速開始
 
 ### 準備 Python 3.13
 
@@ -49,7 +51,19 @@ env PYTHONPATH=src python -m unittest discover -s tests -v
 python -m pip install 'httpx>=0.28,<1' 'pydantic>=2.12,<3'
 ```
 
-### 用合成文字檔試跑
+### 啟動互動終端（CachyOS 與 macOS）
+
+請先備妥相容的本機 GGUF，確認 `PATH` 找得到 `llama-server`。選空的測試資料夾，不要放入私人檔案。以下設定會保存；課堂展示請改用[不影響個人設定的操作步驟](docs/python-course.md)。
+
+```sh
+env PYTHONPATH=src python -m mingtu_ai --setup
+env PYTHONPATH=src python -m mingtu_ai --show-settings
+env PYTHONPATH=src python -m mingtu_ai
+```
+
+依序輸入監控資料夾和 GGUF 檔案。若第二步輸入模型資料夾，請再選編號。留白可取消，不會自動下載。監控啟動後才放入合成文字檔，依序輸入 `pending`、`accept N`、`history`、`undo M`、`quit`。N 是建議編號，M 是成功改名的紀錄編號。
+
+### Linux 選用範例：單次分析合成文字檔
 
 準備已安裝的 `llama-server` 和相容的本機 GGUF 模型，把範例的模型路徑換成自己的路徑。分析截圖時，若模型需要 projector，可另外傳入 `--mmproj`。 [llama.cpp 官方伺服器文件](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [Google 官方 Gemma GGUF](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf)
 
@@ -68,7 +82,7 @@ env PYTHONPATH=src python -m mingtu_ai --once "$demo_dir/watch/notes.txt" \
 
 Bash 用 `demo_dir=$(mktemp -d)` 建立變數，並用 `export MINGTU_AI_MODEL="/path/to/model.gguf"` 設定模型。成功時會印出含有 `suggested_filename` 的 JSON，例如 `Python_專題會議紀錄.txt`，實際名稱由模型決定。建議會寫入 SQLite，原檔依然叫 `notes.txt`。
 
-主程式、診斷和 benchmark 都依同一順序尋找 `llama-server`：先用 `--llama-server /path/to/llama-server`，再讀 `MINGTU_AI_LLAMA_SERVER`，最後搜尋 `PATH`。
+CLI 依序從 `--llama-server`、`MINGTU_AI_LLAMA_SERVER`、已存設定、`PATH` 尋找伺服器。
 
 ### 開始監控新檔案
 
@@ -77,16 +91,18 @@ env PYTHONPATH=src python -m mingtu_ai --headless \
     --watch "$demo_dir/watch" --history-db "$demo_dir/history.sqlite3"
 ```
 
-啟動後再複製一個新檔案進監控資料夾，按 Ctrl+C 結束。監控涵蓋該資料夾的直屬檔案，會略過隱藏檔、下載中的暫存檔及符號連結。若要在 KDE 用視窗操作改名和復原，先以同一個 Python 3.13 執行 `python scripts/build_native_ui.py`，再移除啟動指令的 `--headless`。 [運行與故障排除](docs/operations.md)
+啟動後再複製一個新檔案進監控資料夾，按 Ctrl+C 結束。監控涵蓋該資料夾的直屬檔案，會略過隱藏檔、下載中的暫存檔及符號連結。若要在 KDE 用視窗操作改名和復原，先以同一個 Python 3.13 執行 `python scripts/build_native_ui.py`，把啟動指令的 `--headless` 換成 `--desktop`。 [運行與故障排除](docs/operations.md)
 
 用 Fish 啟動也可以把 `env PYTHONPATH=src python -m mingtu_ai` 換成 `./run`。它接受相同參數，沿用你的模型設定，並限制只能啟動一個常駐監視器。
-
-Python 專題展示可用 `--course` 取代 `--headless`。在終端就能查看建議、確認改名，再從 SQLite 歷史復原。 [專題操作與程式碼導讀](docs/python-course.md)
 
 ## CLI
 
 ```text
-mingtu-ai                         # 以預設圖片目錄常駐監控
+mingtu-ai --setup                # 選監控資料夾與本機模型
+mingtu-ai                        # 使用已存設定，進入互動式終端
+mingtu-ai --list-models DIR      # 列出本機 GGUF，不下載
+mingtu-ai --show-settings        # 查看生效中的路徑
+mingtu-ai --desktop              # 明確開啟舊版桌面介面
 mingtu-ai --watch DIR            # 指定監控目錄，可重複
 mingtu-ai --once FILE            # 單檔分析與現場 demo 備援
 mingtu-ai --course --watch DIR   # 在終端監控、查看建議、改名及復原
@@ -131,10 +147,10 @@ KDE 登入後自動啟動：以目前可用的 Python 3.13 執行 `python script
 ## 架構
 
 ```text
-Linux watcher (inotify) -> stable/dedupe policy -> single worker queue
+Watcher (inotify / polling) -> stable/dedupe policy -> single worker queue
        -> bounded local adapter -> on-demand llama-server :3001
-       -> strict NamingSuggestion JSON -> Desktop notification / Qt UI
-       -> accept/edit/ignore -> safe rename + SQLite history -> undo
+       -> strict NamingSuggestion JSON -> Python console
+       -> accept/ignore -> safe rename + SQLite history -> undo
 ```
 
 細節見 [架構說明](docs/architecture.md)。

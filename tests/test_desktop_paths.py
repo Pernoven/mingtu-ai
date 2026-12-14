@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import io
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from mingtu_ai.cli import (
+    main,
     _ensure_macos_default_screenshot_directory,
     _watch_directories,
     build_parser,
@@ -45,7 +47,7 @@ class DesktopPathTests(unittest.TestCase):
                 "translatedScreenshotsFolder=螢幕截圖\n",
                 encoding="utf-8",
             )
-            environ = {"HOME": str(home)}
+            environ = {"HOME": str(home), "XDG_CONFIG_HOME": str(config)}
 
             self.assertEqual(pictures_directory(environ), home / "圖片")
             self.assertEqual(spectacle_screenshot_directory(environ), screenshots)
@@ -106,7 +108,7 @@ class DesktopPathTests(unittest.TestCase):
             config = home / ".config"
             watch_dir = home / "Pictures" / "MyScreenshots"
             watch_dir.mkdir(parents=True)
-            environ = {"HOME": str(home)}
+            environ = {"HOME": str(home), "XDG_CONFIG_HOME": str(config)}
 
             from mingtu_ai.desktop_paths import (
                 load_user_watch_directories,
@@ -245,6 +247,56 @@ class MacOSScreenshotFolderTests(unittest.TestCase):
                 _ensure_macos_default_screenshot_directory(
                     [home / "Pictures" / "Screenshots"], {"HOME": str(home)}
                 )
+
+
+class MacOSWatchResolutionTests(unittest.TestCase):
+    """Issue #8: one start resolves the watch folder exactly once."""
+
+    def _run_headless(self, home: Path, locations: list[Path | None]):
+        output = io.StringIO()
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch(
+                "mingtu_ai.desktop_paths.macos_screencapture_location",
+                side_effect=locations,
+            ) as location,
+            patch("mingtu_ai.app.coordinator.ApplicationCoordinator.run_forever") as run_forever,
+        ):
+            code = main(["--headless"], environ={"HOME": str(home)}, stdout=output)
+        return code, location, run_forever, output.getvalue()
+
+    def test_configured_location_is_used_for_watch_and_display(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            screens = home / "Screens"
+            screens.mkdir()
+
+            # A second lookup would return "unset"; it must never happen.
+            code, location, run_forever, output = self._run_headless(home, [screens, None])
+
+            self.assertEqual(code, 0)
+            self.assertEqual(location.call_count, 1)
+            run_forever.assert_called_once()
+            self.assertIn(str(screens), output)
+            self.assertNotIn("Screenshots", output)
+            self.assertFalse((home / "Pictures" / "Screenshots").exists())
+
+    def test_unset_location_creates_and_watches_dedicated_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            screens = home / "Screens"
+            screens.mkdir()
+            dedicated = home / "Pictures" / "Screenshots"
+
+            code, location, run_forever, output = self._run_headless(home, [None, screens])
+
+            self.assertEqual(code, 0)
+            self.assertEqual(location.call_count, 1)
+            run_forever.assert_called_once()
+            self.assertTrue(dedicated.is_dir())
+            self.assertIn(str(dedicated), output)
+            self.assertNotIn(str(screens), output)
+
 
 
 if __name__ == "__main__":

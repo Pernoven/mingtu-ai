@@ -9,18 +9,20 @@
 
 English | [繁體中文說明](README.zh-TW.md)
 
-**Mingtu AI** is a local AI file naming assistant for Linux. It watches a directory for new files and uses a local model to suggest searchable names. You can accept, edit, or ignore each suggestion, and undo an accepted rename from the history.
+**Mingtu AI** watches a folder and suggests searchable names using a local model. The default Python console lets you review, accept or ignore a suggestion, then undo a rename from history.
 
 ## Platform Status
 
-The resident workflow has been exercised on CachyOS with KDE Plasma 6. Once a suggestion is ready, the KDE desktop UI and actionable notifications can apply it with your approval. Windows and macOS are planned targets for the same Python application. Their resident watcher, file processing, and rename and undo workflows still need end-to-end validation. [Linux validation results](docs/validation/resident/validation.md)
+The course targets CachyOS and macOS. The [CachyOS/KDE validation](docs/validation/resident/validation.md) covers the older desktop workflow. The full CLI workflow with a local model on a physical Mac still needs verification. CI alone does not establish that it works.
+
+[Isolated CLI demo and code walkthrough](docs/python-course.md) · [Team roles and 15-minute recording plan](docs/course-delivery.md) (Traditional Chinese)
 
 ---
 
 ## 💡 How It Works
 
 ```text
-New file in a Linux watch directory (inotify)
+New file in a watched folder (Linux: inotify; macOS: polling)
   │
   ├──► Stability Check & Single-Worker Queue (Deduplication)
   │
@@ -30,7 +32,7 @@ New file in a Linux watch directory (inotify)
   │
   ├──► Strict JSON Naming Schema Validation
   │
-  └──► Desktop Notification / Qt 6 UI (Accept / Edit / Ignore / Atomic Undo)
+  └──► Python console (Review / Accept / Ignore / Undo)
 ```
 
 ---
@@ -44,7 +46,7 @@ New file in a Linux watch directory (inotify)
 
 ---
 
-## Linux Quick Start
+## Quick Start
 
 ### Python 3.13 environment
 
@@ -62,7 +64,19 @@ If you need the Python dependencies, run the following in your Python 3.13 envir
 python -m pip install 'httpx>=0.28,<1' 'pydantic>=2.12,<3'
 ```
 
-### Try one generated text file
+### Start the console (CachyOS and macOS)
+
+Put `llama-server` on your `PATH` and have a compatible local GGUF ready. Use an empty test folder, not your personal files. Setup saves your choices; for a disposable configuration use the [isolated demo](docs/python-course.md) instead.
+
+```sh
+env PYTHONPATH=src python -m mingtu_ai --setup
+env PYTHONPATH=src python -m mingtu_ai --show-settings
+env PYTHONPATH=src python -m mingtu_ai
+```
+
+Enter an existing watch folder, then a GGUF file or a directory containing models. For a directory, select a number. A blank answer cancels setup. Nothing is downloaded. Once monitoring starts, add a synthetic text file and enter `pending`, `accept N`, `history`, `undo M`, then `quit`. Use the suggestion ID for N and the successful rename ID for M.
+
+### Optional Linux example: analyze one generated file
 
 Use an existing `llama-server` and a compatible local GGUF model. Replace the example model path with your own. For screenshots, pass the matching projector with `--mmproj` when the model requires it. [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [Google's Gemma GGUF files](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf)
 
@@ -81,7 +95,7 @@ env PYTHONPATH=src python -m mingtu_ai --once "$demo_dir/watch/notes.txt" \
 
 In Bash, create the variable with `demo_dir=$(mktemp -d)` and set the model with `export MINGTU_AI_MODEL="/path/to/model.gguf"`. A successful run prints JSON with `suggested_filename`, for example `Python_Project_Meeting_Notes.txt`. The exact suggestion depends on the model. The command records the suggestion in SQLite and leaves the file named `notes.txt`.
 
-`llama-server` is found in this order: `--llama-server /path/to/llama-server`, `MINGTU_AI_LLAMA_SERVER`, then `PATH`. The CLI, doctor, and benchmark use the same order.
+`llama-server` is found in this order: `--llama-server /path/to/llama-server`, `MINGTU_AI_LLAMA_SERVER`, a saved server path, then `PATH` for the CLI.
 
 ### Watch for new files
 
@@ -90,19 +104,23 @@ env PYTHONPATH=src python -m mingtu_ai --headless \
     --watch "$demo_dir/watch" --history-db "$demo_dir/history.sqlite3"
 ```
 
-Once the watcher starts, copy a new file into the watch directory. Press Ctrl+C to stop. The watcher handles direct child files and skips hidden files, incomplete downloads, and symlinks. To use the KDE window and tray, build the optional extension with `python scripts/build_native_ui.py` using the same Python 3.13 environment, then omit `--headless`. [Operations and troubleshooting](docs/operations.md)
+Once the watcher starts, copy a new file into the watch directory. Press Ctrl+C to stop. The watcher handles direct child files and skips hidden files, incomplete downloads, and symlinks. To use the KDE window and tray, build the optional extension with `python scripts/build_native_ui.py` using the same Python 3.13 environment, then replace `--headless` with `--desktop`. [Operations and troubleshooting](docs/operations.md)
 
 The Fish launcher `./run` accepts the same options, reads your model settings, and limits resident mode to one instance.
-
-For a Python project demonstration, start with `--course` in place of `--headless`. The terminal shows pending suggestions, takes your confirmation, and lets you undo a rename from SQLite history. [Python project walkthrough (Traditional Chinese)](docs/python-course.md)
 
 ---
 
 ## 🛠️ Diagnostics & CLI Commands
 
 ```text
-mingtu-ai                         # Watch the default screenshot directory (macOS: the configured
-                                  # screenshot location, else ~/Pictures/Screenshots, created on start)
+mingtu-ai --setup                # Select a watch folder and local model
+mingtu-ai                        # Open the terminal console with saved settings
+mingtu-ai --list-models DIR      # List local GGUF candidates without downloading
+mingtu-ai --show-settings        # Inspect effective paths
+mingtu-ai --desktop              # Open the legacy desktop interface explicitly
+                                 # On macOS, --desktop/--headless/--start-minimized without --watch
+                                 # use the configured screenshot location, else
+                                 # ~/Pictures/Screenshots (created on start)
 mingtu-ai --watch DIR            # Watch custom directory (can be passed multiple times)
 mingtu-ai --once FILE            # Analyze a single file instantly
 mingtu-ai --course --watch DIR   # Watch, review, rename, and undo in the terminal
