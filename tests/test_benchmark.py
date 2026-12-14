@@ -138,7 +138,8 @@ class ManifestTests(unittest.TestCase):
 
             manifest = load_manifest(manifest_path)
 
-            self.assertEqual(manifest.cases[0].source_path, source)
+            # load_manifest resolves symlinks, e.g. macOS /var -> /private/var.
+            self.assertEqual(manifest.cases[0].source_path, source.resolve())
             self.assertEqual(manifest.cases[0].manual_scores, {"stem_quality": 4.5})
             self.assertEqual(len(manifest.sha256), 64)
 
