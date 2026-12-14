@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 from urllib.parse import unquote, urlparse
 
 
@@ -121,6 +122,72 @@ def spectacle_screenshot_directory(
     if last_directory is not None:
         return last_directory
     return pictures
+
+
+_MACOS_DEFAULTS = Path("/usr/bin/defaults")
+_MACOS_SCREENCAPTURE_DOMAIN = "com.apple.screencapture"
+_MACOS_DEFAULTS_TIMEOUT_SECONDS = 5.0
+
+
+def macos_screencapture_location(home: Path) -> Path | None:
+    """Read the folder macOS saves screenshots to, or ``None`` when unset.
+
+    Unset means macOS uses its own default (the Desktop). Any read failure is
+    treated as unset so that path resolution never breaks start-up.
+    """
+
+    command = [
+        os.fspath(_MACOS_DEFAULTS),
+        "read",
+        _MACOS_SCREENCAPTURE_DOMAIN,
+        "location",
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=_MACOS_DEFAULTS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    value = result.stdout.strip()
+    if not value:
+        return None
+    if value == "~":
+        return home
+    if value.startswith("~/"):
+        return home / value[2:]
+    expanded = _expand_home_only(value, home)
+    if expanded is None:
+        return None
+    candidate = Path(expanded)
+    return candidate if candidate.is_absolute() else None
+
+
+def macos_screenshot_directory(environ: os._Environ[str] | dict[str, str]) -> Path:
+    """Choose the macOS folder to watch for new screenshots.
+
+    A screenshot folder the user already set in macOS wins. Otherwise use the
+    dedicated ``~/Pictures/Screenshots`` folder.
+    """
+
+    home = home_directory(environ)
+    configured = macos_screencapture_location(home)
+    # Watching the whole home folder would include the history database, so
+    # a location set to home itself falls back to the dedicated folder.
+    if configured is not None and configured != home and configured.is_dir():
+        return configured
+    return macos_default_screenshot_directory(home)
+
+
+def macos_default_screenshot_directory(home: Path) -> Path:
+    """Return the dedicated macOS screenshot folder the app may create."""
+
+    return home / "Pictures" / "Screenshots"
 
 
 def _expand_home_only(value: str, home: Path) -> str | None:

@@ -101,7 +101,8 @@ For a Python project demonstration, start with `--course` in place of `--headles
 ## 🛠️ Diagnostics & CLI Commands
 
 ```text
-mingtu-ai                         # Watch default system Pictures/Screenshots directory
+mingtu-ai                         # Watch the default screenshot directory (macOS: the configured
+                                  # screenshot location, else ~/Pictures/Screenshots, created on start)
 mingtu-ai --watch DIR            # Watch custom directory (can be passed multiple times)
 mingtu-ai --once FILE            # Analyze a single file instantly
 mingtu-ai --course --watch DIR   # Watch, review, rename, and undo in the terminal

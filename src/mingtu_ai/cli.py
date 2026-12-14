@@ -17,6 +17,8 @@ from mingtu_ai.course import CourseNotificationBackend, run_course_console
 from mingtu_ai.desktop_paths import (
     home_directory,
     load_user_watch_directories,
+    macos_default_screenshot_directory,
+    macos_screenshot_directory,
     spectacle_screenshot_directory,
 )
 from mingtu_ai.diagnostics import run_doctor
@@ -38,7 +40,27 @@ def _default_watch_directories(environ: dict[str, str] | os._Environ[str]) -> li
     saved = load_user_watch_directories(environ)
     if saved:
         return saved
+    if sys.platform == "darwin":
+        return [macos_screenshot_directory(environ)]
     return [spectacle_screenshot_directory(environ)]
+
+
+def _ensure_macos_default_screenshot_directory(
+    watches: Sequence[Path],
+    environ: dict[str, str] | os._Environ[str],
+) -> None:
+    """Create the dedicated macOS screenshot folder right before watching.
+
+    Only that exact default folder is ever created. Other commands such as
+    ``--doctor``, ``--once`` and ``--batch`` never create directories.
+    """
+
+    if sys.platform != "darwin":
+        return
+    default = macos_default_screenshot_directory(home_directory(environ)).absolute()
+    for directory in watches:
+        if directory == default:
+            directory.mkdir(parents=True, exist_ok=True)
 
 
 def _default_history_path(environ: dict[str, str] | os._Environ[str]) -> Path:
@@ -239,6 +261,8 @@ def main(
         with ExitStack() as stack:
             if args.single_instance and not (args.once or args.batch):
                 stack.enter_context(resident_lock(environ))
+            if not (args.once or args.batch):
+                _ensure_macos_default_screenshot_directory(watches, environ)
             if args.course:
                 notifications = NotificationService(CourseNotificationBackend(out))
                 coordinator = stack.enter_context(

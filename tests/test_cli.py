@@ -285,6 +285,7 @@ class CliTests(unittest.TestCase):
         self.assertTrue(FakeCoordinator.ran_forever)
         self.assertIn("headless", error.getvalue())
 
+    @patch.object(sys, "platform", "linux")
     def test_watch_precedence_is_cli_then_environment_then_spectacle(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
