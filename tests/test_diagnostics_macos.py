@@ -55,7 +55,7 @@ class MacOSMetalGpuTests(unittest.TestCase):
     def test_gpu_explicitly_without_metal_fails(self) -> None:
         for gpu in (
             {"_name": "Old GPU", "spdisplays_metal": "spdisplays_notsupported"},
-            {"_name": "Odd GPU", "spdisplays_mtlgpufamilysupport": "spdisplays_none"},
+            {"_name": "Old GPU", "spdisplays_mtlgpufamilysupport": "spdisplays_unsupported"},
         ):
             with self.subTest(gpu=gpu):
                 result = check_macos_metal_gpu(
@@ -63,6 +63,18 @@ class MacOSMetalGpuTests(unittest.TestCase):
                 )
                 self.assertEqual(result.status, CheckStatus.FAIL)
                 self.assertIn("Metal", result.summary)
+
+    def test_all_gpus_explicitly_unsupported_fails(self) -> None:
+        first = {"_name": "Old GPU", "spdisplays_metal": "spdisplays_notsupported"}
+        second = {
+            "_name": "Other GPU",
+            "spdisplays_mtlgpufamilysupport": "unknown",
+            "spdisplays_metal": "spdisplays_notsupported",
+        }
+        result = check_macos_metal_gpu(
+            runner=lambda *_args: _result(0, _profiler_json(first, second))
+        )
+        self.assertEqual(result.status, CheckStatus.FAIL)
 
     def test_older_macos_metal_keys_pass(self) -> None:
         for value in ("spdisplays_supported", "spdisplays_metalfamily_mac2"):
@@ -73,6 +85,38 @@ class MacOSMetalGpuTests(unittest.TestCase):
                 )
                 self.assertEqual(result.status, CheckStatus.PASS)
                 self.assertEqual(result.summary, "Intel Iris（Metal）")
+
+    def test_unrecognised_metal_values_warn_instead_of_guessing(self) -> None:
+        # Cases from issue #9: unknown strings are neither support nor proof
+        # of no support.
+        for gpu in (
+            {"_name": "GPU", "spdisplays_metal": ""},
+            {"_name": "GPU", "spdisplays_mtlgpufamilysupport": "unknown"},
+            {"_name": "GPU", "spdisplays_mtlgpufamilysupport": "spdisplays_metal_unknown"},
+            {"_name": "GPU", "spdisplays_mtlgpufamilysupport": "spdisplays_none"},
+            {"_name": "GPU", "spdisplays_metal": "spdisplays_metalfamily_"},
+        ):
+            with self.subTest(gpu=gpu):
+                result = check_macos_metal_gpu(
+                    runner=lambda *_args, gpu=gpu: _result(0, _profiler_json(gpu))
+                )
+                self.assertEqual(result.status, CheckStatus.WARN)
+
+    def test_no_explicit_support_and_one_unknown_gpu_warns(self) -> None:
+        unsupported = {"_name": "Old GPU", "spdisplays_metal": "spdisplays_notsupported"}
+        unknown = {"_name": "Mystery GPU", "spdisplays_mtlgpufamilysupport": "unknown"}
+        result = check_macos_metal_gpu(
+            runner=lambda *_args: _result(0, _profiler_json(unsupported, unknown))
+        )
+        self.assertEqual(result.status, CheckStatus.WARN)
+
+    def test_one_supported_gpu_passes_even_with_unknown_others(self) -> None:
+        unknown = {"_name": "Mystery GPU", "spdisplays_metal": ""}
+        result = check_macos_metal_gpu(
+            runner=lambda *_args: _result(0, _profiler_json(unknown, APPLE_M5))
+        )
+        self.assertEqual(result.status, CheckStatus.PASS)
+        self.assertEqual(result.summary, "Apple M5（Metal 4）")
 
     def test_missing_metal_information_or_odd_json_warns(self) -> None:
         outputs = (

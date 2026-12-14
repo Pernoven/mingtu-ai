@@ -9,6 +9,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -117,7 +118,11 @@ def _permission_limited(message: str) -> bool:
 
 
 _MACOS_SYSTEM_PROFILER = "/usr/sbin/system_profiler"
-_METAL_FAMILY_PREFIX = "spdisplays_metal"
+_METAL_FAMILY_VERSION = re.compile(r"spdisplays_metal(\d+)")
+_LEGACY_METAL_FAMILY = re.compile(r"spdisplays_metalfamily_[a-z0-9_]+")
+# system_profiler values that state Metal is not available. Any other
+# unrecognised value is treated as unknown (WARN), never as unsupported.
+_METAL_EXPLICITLY_UNSUPPORTED = frozenset({"spdisplays_notsupported", "spdisplays_unsupported"})
 
 
 def check_gpu(*, runner: CommandRunner, which: Which) -> CheckResult:
@@ -508,20 +513,27 @@ def check_macos_metal_gpu(*, runner: CommandRunner) -> CheckResult:
 def _metal_support(gpu: Mapping[str, Any]) -> tuple[bool | None, str]:
     """Return (supported, version) for one GPU; ``None`` means unknown.
 
-    Newer macOS reports ``spdisplays_mtlgpufamilysupport`` (for example
-    ``spdisplays_metal4``). Older releases report ``spdisplays_metal`` as
-    ``spdisplays_supported`` or a ``spdisplays_metalfamily_*`` value.
+    Only known formats count as support: newer macOS reports
+    ``spdisplays_mtlgpufamilysupport`` as ``spdisplays_metal<number>`` and
+    older releases report ``spdisplays_metal`` as ``spdisplays_supported`` or
+    ``spdisplays_metalfamily_<name>``. Only an explicit "not supported" value
+    counts as no support; anything unrecognised is unknown, so the caller
+    reports WARN instead of failing ``--doctor``.
     """
 
     family = gpu.get("spdisplays_mtlgpufamilysupport")
-    if isinstance(family, str) and family.startswith(_METAL_FAMILY_PREFIX):
-        return True, family[len(_METAL_FAMILY_PREFIX):]
     legacy = gpu.get("spdisplays_metal")
-    if isinstance(legacy, str):
-        if legacy == "spdisplays_supported" or legacy.startswith("spdisplays_metalfamily"):
-            return True, ""
-        return False, ""
+    values = [value for value in (family, legacy) if isinstance(value, str)]
+
     if isinstance(family, str):
+        match = _METAL_FAMILY_VERSION.fullmatch(family)
+        if match is not None:
+            return True, match.group(1)
+    if isinstance(legacy, str) and (
+        legacy == "spdisplays_supported" or _LEGACY_METAL_FAMILY.fullmatch(legacy)
+    ):
+        return True, ""
+    if any(value in _METAL_EXPLICITLY_UNSUPPORTED for value in values):
         return False, ""
     return None, ""
 
