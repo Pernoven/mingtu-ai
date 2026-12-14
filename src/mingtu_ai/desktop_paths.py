@@ -8,6 +8,9 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
 from urllib.parse import unquote, urlparse
 
 
@@ -19,9 +22,6 @@ _XDG_PICTURES_ASSIGNMENT = re.compile(
     r")\s*(?:#.*)?$"
 )
 _DOUBLE_QUOTE_ESCAPE = re.compile(r"\\([\\\"$`])")
-
-
-import sys
 
 
 def home_directory(environ: os._Environ[str] | dict[str, str]) -> Path:
@@ -123,6 +123,72 @@ def spectacle_screenshot_directory(
     return pictures
 
 
+_MACOS_DEFAULTS = Path("/usr/bin/defaults")
+_MACOS_SCREENCAPTURE_DOMAIN = "com.apple.screencapture"
+_MACOS_DEFAULTS_TIMEOUT_SECONDS = 5.0
+
+
+def macos_screencapture_location(home: Path) -> Path | None:
+    """Read the folder macOS saves screenshots to, or ``None`` when unset.
+
+    Unset means macOS uses its own default (the Desktop). Any read failure is
+    treated as unset so that path resolution never breaks start-up.
+    """
+
+    command = [
+        os.fspath(_MACOS_DEFAULTS),
+        "read",
+        _MACOS_SCREENCAPTURE_DOMAIN,
+        "location",
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=_MACOS_DEFAULTS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    value = result.stdout.strip()
+    if not value:
+        return None
+    if value == "~":
+        return home
+    if value.startswith("~/"):
+        return home / value[2:]
+    expanded = _expand_home_only(value, home)
+    if expanded is None:
+        return None
+    candidate = Path(expanded)
+    return candidate if candidate.is_absolute() else None
+
+
+def macos_screenshot_directory(environ: os._Environ[str] | dict[str, str]) -> Path:
+    """Choose the macOS folder to watch for new screenshots.
+
+    A screenshot folder the user already set in macOS wins. Otherwise use the
+    dedicated ``~/Pictures/Screenshots`` folder.
+    """
+
+    home = home_directory(environ)
+    configured = macos_screencapture_location(home)
+    # Watching the whole home folder would include the history database, so
+    # a location set to home itself falls back to the dedicated folder.
+    if configured is not None and configured != home and configured.is_dir():
+        return configured
+    return macos_default_screenshot_directory(home)
+
+
+def macos_default_screenshot_directory(home: Path) -> Path:
+    """Return the dedicated macOS screenshot folder the app may create."""
+
+    return home / "Pictures" / "Screenshots"
+
+
 def _expand_home_only(value: str, home: Path) -> str | None:
     """Expand only the HOME syntax emitted by xdg-user-dirs."""
 
@@ -163,44 +229,64 @@ def user_config_path(environ: os._Environ[str] | dict[str, str] | None = None) -
     return xdg_config_home(env) / "mingtu-ai" / "config.json"
 
 
+def load_user_settings(environ, *, strict: bool = False) -> dict:
+    """Read the shared config without modifying it."""
+    path = user_config_path(environ)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("settings file must contain a JSON object")
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return {}
+
+
+def update_user_settings(values: dict, environ) -> Path:
+    """Merge setting fields and replace the config only after a complete write."""
+    path = user_config_path(environ)
+    payload = load_user_settings(environ, strict=True) | values
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=".config-", delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return path
+
+
 def load_user_watch_directories(
     environ: os._Environ[str] | dict[str, str] | None = None,
 ) -> list[Path]:
-    """Load previously saved user watch directories if valid and non-empty."""
-    path = user_config_path(environ)
-    if not path.is_file():
+    """Load valid watch directories from the shared config."""
+    raw_dirs = load_user_settings(environ).get("watch_directories", [])
+    if not isinstance(raw_dirs, list):
         return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        raw_dirs = data.get("watch_directories", [])
-        if not isinstance(raw_dirs, list):
-            return []
-        result: list[Path] = []
-        for item in raw_dirs:
-            if isinstance(item, str) and item.strip():
-                candidate = Path(item).expanduser().absolute()
-                if candidate.is_dir() and not candidate.is_symlink():
-                    if candidate not in result:
-                        result.append(candidate)
-        return result
-    except (OSError, json.JSONDecodeError):
-        return []
+    result: list[Path] = []
+    for item in raw_dirs:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        try:
+            candidate = Path(item).expanduser().absolute()
+            if candidate.is_dir() and not candidate.is_symlink() and candidate not in result:
+                result.append(candidate)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return result
 
 
 def save_user_watch_directories(
     directories: Sequence[Path | str],
     environ: os._Environ[str] | dict[str, str] | None = None,
 ) -> None:
-    """Persist user watch directories list safely to config.json."""
-    path = user_config_path(environ)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    paths_str = [
-        str(Path(d).expanduser().absolute())
-        for d in directories
-        if str(d).strip()
-    ]
-    payload = {"watch_directories": paths_str}
-    temp_path = path.with_suffix(".json.tmp")
-    temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    temp_path.replace(path)
-
+    paths = [str(Path(item).expanduser().absolute()) for item in directories if str(item).strip()]
+    update_user_settings({"watch_directories": paths}, environ)

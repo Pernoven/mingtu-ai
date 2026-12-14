@@ -36,6 +36,7 @@ class FakeSystem:
 
 
 class DiagnosticsTests(unittest.TestCase):
+    @patch("mingtu_ai.diagnostics.doctor.sys.platform", "linux")
     def test_complete_healthy_report(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -44,7 +45,8 @@ class DiagnosticsTests(unittest.TestCase):
             mmproj = root / "mmproj.gguf"
             mmproj.write_bytes(b"GGUF")
             llama_server = root / "llama-server"
-            llama_server.touch(mode=0o700)
+            llama_server.touch()
+            llama_server.chmod(0o700)
             system = FakeSystem(
                 paths={
                     "nvidia-smi": "/usr/bin/nvidia-smi",
@@ -102,6 +104,7 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(result.status, CheckStatus.WARN)
         self.assertIn("不誤判", result.summary)
 
+    @patch("mingtu_ai.diagnostics.doctor.sys.platform", "linux")
     def test_dbus_access_denied_is_inconclusive_warning(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -136,6 +139,7 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(notification.status, CheckStatus.WARN)
             self.assertIn("不判定", notification.summary)
 
+    @patch("mingtu_ai.diagnostics.doctor.sys.platform", "linux")
     def test_missing_required_tools_and_model_fail(self) -> None:
         system = FakeSystem(paths={})
         report = run_doctor(

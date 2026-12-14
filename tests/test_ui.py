@@ -438,6 +438,7 @@ class NativeUiTests(unittest.TestCase):
         self.assertIsInstance(errors[0], NativeUiUnavailable)
         self.assertIn("主執行緒", str(errors[0]))
 
+    @patch("mingtu_ai.notifications.service.sys.platform", "linux")
     def test_no_desktop_session_degrades_before_loading_qt(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(NativeUiUnavailable, "session"):

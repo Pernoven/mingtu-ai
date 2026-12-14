@@ -51,6 +51,9 @@ class CourseConsole(Cmd):
         self.coordinator = coordinator
         self.monitor_failed = monitor_failed
 
+    def default(self, line: str) -> None:
+        print(f"不認得指令 {line!r}。輸入 help 查看用法。", file=self.stdout)
+
     def do_pending(self, _argument: str) -> None:
         """pending　查看待確認建議與建議編號。"""
         proposals = self.coordinator.list_pending_proposals()
@@ -96,6 +99,8 @@ class CourseConsole(Cmd):
             if event.target_path is not None:
                 names += f" → {event.target_path.name!r}"
             print(f"#{event.id} {event.event_type} {event.status} {names}", file=self.stdout)
+            if event.metadata.get("attempts"):
+                print(f"  {event.message!r}", file=self.stdout)
 
     def do_undo(self, argument: str) -> None:
         """undo 改名紀錄編號　將檔案恢復為原名。"""
@@ -159,7 +164,11 @@ def run_course_console(
         if not monitor_failed.is_set():
             for directory in coordinator.watch_directories:
                 print(f"正在監控 {str(directory)!r}", file=stdout)
-            print("把新檔案放入監控資料夾。輸入 help 查看指令。", file=stdout)
+            print(
+                "把新檔案放入監控資料夾。pending 查看、accept 編號 套用、"
+                "history 查紀錄、undo 編號 復原、quit 離開。輸入 help 看完整用法。",
+                file=stdout,
+            )
             CourseConsole(
                 coordinator, stdin=stdin, stdout=stdout, monitor_failed=monitor_failed,
             ).cmdloop()
