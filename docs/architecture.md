@@ -43,7 +43,7 @@ src/mingtu_ai/
 |-- history/         SQLite ledger 與 no-clobber undo
 |-- diagnostics/     --doctor 檢查
 |-- ui/              原生 Qt extension bridge 與安全降級
-|-- desktop_paths.py XDG / Spectacle 路徑解析
+|-- desktop_paths.py XDG / Spectacle 路徑解析；macOS 讀取截圖位置，預設 ~/Pictures/Screenshots
 |-- cli.py           mingtu-ai entry point
 `-- __main__.py      python -m mingtu_ai
 

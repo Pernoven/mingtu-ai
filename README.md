@@ -118,6 +118,9 @@ mingtu-ai                        # Open the terminal console with saved settings
 mingtu-ai --list-models DIR      # List local GGUF candidates without downloading
 mingtu-ai --show-settings        # Inspect effective paths
 mingtu-ai --desktop              # Open the legacy desktop interface explicitly
+                                 # On macOS, --desktop/--headless/--start-minimized without --watch
+                                 # use the configured screenshot location, else
+                                 # ~/Pictures/Screenshots (created on start)
 mingtu-ai --watch DIR            # Watch custom directory (can be passed multiple times)
 mingtu-ai --once FILE            # Analyze a single file instantly
 mingtu-ai --course --watch DIR   # Watch, review, rename, and undo in the terminal

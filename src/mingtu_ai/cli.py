@@ -18,6 +18,8 @@ from mingtu_ai.desktop_paths import (
     home_directory,
     load_user_settings,
     load_user_watch_directories,
+    macos_default_screenshot_directory,
+    macos_screenshot_directory,
     update_user_settings,
     spectacle_screenshot_directory,
 )
@@ -41,7 +43,29 @@ def _default_watch_directories(environ: dict[str, str] | os._Environ[str], *, co
     saved = load_user_watch_directories(environ)
     if saved:
         return saved
-    return [] if course else [spectacle_screenshot_directory(environ)]
+    if course:
+        return []
+    if sys.platform == "darwin":
+        return [macos_screenshot_directory(environ)]
+    return [spectacle_screenshot_directory(environ)]
+
+
+def _ensure_macos_default_screenshot_directory(
+    watches: Sequence[Path],
+    environ: dict[str, str] | os._Environ[str],
+) -> None:
+    """Create the dedicated macOS screenshot folder right before watching.
+
+    Only that exact default folder is ever created. Other commands such as
+    ``--doctor``, ``--once`` and ``--batch`` never create directories.
+    """
+
+    if sys.platform != "darwin":
+        return
+    default = macos_default_screenshot_directory(home_directory(environ)).absolute()
+    for directory in watches:
+        if directory == default:
+            directory.mkdir(parents=True, exist_ok=True)
 
 
 def _default_history_path(environ: dict[str, str] | os._Environ[str]) -> Path:
@@ -233,8 +257,13 @@ def create_coordinator(
     *,
     environ: dict[str, str] | os._Environ[str] = os.environ,
     notifications: NotificationService | None = None,
+    watch_directories: Sequence[Path] | None = None,
 ) -> ApplicationCoordinator:
-    watch_directories = _watch_directories(args, environ)
+    """Build the coordinator; pass ``watch_directories`` already resolved by the caller."""
+
+    if watch_directories is None:
+        watch_directories = _watch_directories(args, environ)
+    watch_directories = list(watch_directories)
     config = _config_from_args(args, environ)
     if args.course:
         if not watch_directories:
@@ -402,15 +431,31 @@ def main(
         with ExitStack() as stack:
             if args.single_instance and not (args.once or args.batch):
                 stack.enter_context(resident_lock(environ))
+            # Resolve the watch folders once per start so that the folder we
+            # create, the folder the coordinator watches and the folder shown
+            # to the user are always the same (issue #8).
+            if args.once or args.batch:
+                watch_kwargs = {}
+            else:
+                watches = _watch_directories(args, environ)
+                _ensure_macos_default_screenshot_directory(watches, environ)
+                watch_kwargs = {"watch_directories": watches}
             if args.course:
                 notifications = NotificationService(CourseNotificationBackend(out))
                 coordinator = stack.enter_context(
-                    create_coordinator(args, environ=environ, notifications=notifications)
+                    create_coordinator(
+                        args,
+                        environ=environ,
+                        notifications=notifications,
+                        **watch_kwargs,
+                    )
                 )
                 run_course_console(coordinator, stdin=input_stream, stdout=out)
                 return 0
 
-            coordinator = stack.enter_context(create_coordinator(args, environ=environ))
+            coordinator = stack.enter_context(
+                create_coordinator(args, environ=environ, **watch_kwargs)
+            )
             if args.once is not None:
                 proposal = coordinator.analyze_once(args.once)
                 payload = {
