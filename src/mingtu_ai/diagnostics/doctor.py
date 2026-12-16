@@ -429,10 +429,22 @@ def check_port(*, host: str, port: int, probe: PortProbe) -> CheckResult:
     )
 
 
-def check_watch_directory(path: Path | str) -> CheckResult:
+def check_watch_directory(path: Path | str, *, created_on_start: bool = False) -> CheckResult:
+    """Check one watch folder.
+
+    ``created_on_start`` marks the dedicated default folder that a watch mode
+    creates right before watching. While it is missing, doctor reports WARN
+    instead of FAIL, as long as its nearest existing parent lets it be created.
+    Doctor itself never creates it. The parent check uses ``os.access``, which
+    cannot see sandbox or privacy (TCC) denials, so creation can still fail at
+    start; that is why the result is WARN and not PASS.
+    """
+
     directory = Path(path).expanduser()
     name = f"監控目錄 {directory}"
-    if not directory.exists():
+    if not directory.exists() and not directory.is_symlink():
+        if created_on_start:
+            return _check_creatable_directory(name, directory)
         return CheckResult(name, CheckStatus.FAIL, "目錄不存在")
     if not directory.is_dir():
         return CheckResult(name, CheckStatus.FAIL, "路徑不是目錄")
@@ -446,6 +458,19 @@ def check_watch_directory(path: Path | str) -> CheckResult:
     except OSError as exc:
         return CheckResult(name, CheckStatus.FAIL, f"無法建立檔案：{exc}")
     return CheckResult(name, CheckStatus.PASS, "可讀、可進入且實際寫入測試成功")
+
+
+def _check_creatable_directory(name: str, directory: Path) -> CheckResult:
+    parent = directory.parent
+    while not parent.exists() and not parent.is_symlink() and parent != parent.parent:
+        parent = parent.parent
+    if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+        return CheckResult(name, CheckStatus.FAIL, f"目錄不存在，且無法在 {parent} 建立")
+    return CheckResult(
+        name,
+        CheckStatus.WARN,
+        "目錄尚未建立；啟動監控時會自動建立",
+    )
 
 
 def check_ffmpeg(*, runner: CommandRunner, which: Which) -> CheckResult:
@@ -544,6 +569,7 @@ def run_doctor(
     mmproj_path: Path | str | None = None,
     llama_server_path: Path | str | None = None,
     watch_directories: Sequence[Path | str] = (),
+    created_on_start: Sequence[Path | str] = (),
     host: str = "127.0.0.1",
     port: int = 3001,
     runner: CommandRunner = _run_command,
@@ -564,6 +590,10 @@ def run_doctor(
     ]
     if mmproj_path is not None:
         checks.insert(3, check_mmproj(mmproj_path))
-    checks.extend(check_watch_directory(path) for path in watch_directories)
+    creatable = {Path(path).expanduser() for path in created_on_start}
+    checks.extend(
+        check_watch_directory(path, created_on_start=Path(path).expanduser() in creatable)
+        for path in watch_directories
+    )
     checks.append(check_ffmpeg(runner=runner, which=find_tool))
     return DoctorReport(tuple(checks))
