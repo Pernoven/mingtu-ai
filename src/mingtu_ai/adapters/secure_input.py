@@ -15,6 +15,7 @@ import errno
 import os
 from pathlib import Path
 import stat
+import sys
 from typing import BinaryIO
 
 from .models import AdapterError, FileChangedError
@@ -43,12 +44,19 @@ class OpenedRegularFile:
         return identity_from_stat(os.fstat(self.fd))
 
     def proc_path(self) -> str:
-        """Return a child-visible Linux path for this inherited descriptor."""
+        """Return a child-visible path for this inherited descriptor.
 
+        Opening macOS ``/dev/fd/N`` duplicates the descriptor and shares its
+        offset, so it is rewound here. Ask again before starting each child.
+        """
+
+        if sys.platform == "darwin":
+            os.lseek(self.fd, 0, os.SEEK_SET)
+            return f"/dev/fd/{self.fd}"
         proc_directory = Path("/proc/self/fd")
         if not proc_directory.is_dir():
             raise AdapterError(
-                "secure external parsing requires Linux /proc/self/fd support"
+                "secure external parsing requires /proc/self/fd (Linux) or /dev/fd (macOS)"
             )
         return f"/proc/self/fd/{self.fd}"
 

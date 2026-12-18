@@ -155,7 +155,7 @@ command -v pdftotext pdftoppm ffmpeg ffprobe
 ffmpeg -version
 ```
 
-缺少工具時 adapter 會降級並留下 warning。各格式需要的工具見 [支援格式](supported-formats.md)。
+缺少工具時 adapter 會降級並留下 warning。各格式需要的工具見 [支援格式](supported-formats.md)。macOS 不必安裝 `pdftotext`、`pdftoppm`，缺少時會透過 `/usr/bin/osascript` 使用內建的 PDFKit。
 
 `pdftotext` 使用官方的 `-` stdout 介面，不先產生無上限的文字中間檔。`pdftotext` 與 `ffprobe` 的 stdout / stderr 會同步排空，並在輸出生成過程強制 byte limit 和 timeout；超限只會終止本次 adapter 自己建立的 child。
 
