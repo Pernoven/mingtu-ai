@@ -173,7 +173,15 @@ def check_llama_server(
             "PATH 中找不到 llama-server，請使用 --llama-server 或 MINGTU_AI_LLAMA_SERVER 指定路徑",
         )
     executable = os.fspath(executable_path)
-    if not executable_path.is_file() or (os.name == "posix" and not os.access(executable_path, os.X_OK)):
+    try:
+        usable = executable_path.is_file() and (os.name != "posix" or os.access(executable_path, os.X_OK))
+    except OSError as exc:
+        return CheckResult(
+            "llama-server",
+            CheckStatus.FAIL,
+            f"無法檢查可執行檔 {executable_path}：{exc}",
+        )
+    if not usable:
         return CheckResult(
             "llama-server",
             CheckStatus.FAIL,
