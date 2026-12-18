@@ -19,7 +19,7 @@ from mingtu_ai.adapters.secure_input import open_regular_file, read_bounded
 from mingtu_ai.models import AnalysisInput, NamingSuggestion
 from mingtu_ai.naming import build_naming_prompt
 from mingtu_ai.queue import TaskFailure
-from mingtu_ai.runtime import ListenerOwnershipError, LlamaServerRuntime, PortInUseError
+from mingtu_ai.runtime import ListenerOwnershipError, LlamaServerRuntime, ModelFileError, PortInUseError
 
 
 class ProviderError(TaskFailure):
@@ -88,7 +88,11 @@ class LocalGemmaProvider:
                     timeout -= time.monotonic() - started
             except Exception as exc:
                 # A startup or ownership failure must never trigger a new request.
-                code = {ListenerOwnershipError: "listener_ownership", PortInUseError: "port_in_use"}
+                code = {
+                    ListenerOwnershipError: "listener_ownership",
+                    PortInUseError: "port_in_use",
+                    ModelFileError: "model_file",
+                }
                 result = {"stage": "runtime", "code": code.get(type(exc), "runtime_error")}
 
             if isinstance(result, NamingSuggestion):
@@ -103,6 +107,10 @@ class LocalGemmaProvider:
             "request": "本機推論請求失敗，請檢查 llama-server 的狀態",
             "runtime": "本機模型服務無法使用，請執行 --doctor 檢查設定與連接埠",
         }[failures[-1]["stage"]]
+        if failures[-1]["code"] == "model_file":
+            hint = "模型或 projector 檔案無法讀取，請檢查路徑與 GGUF 格式"
+        elif failures[-1]["code"] == "port_in_use":
+            hint = "127.0.0.1:3001 已被占用，未停止其他程序"
         count = len(failures)
         raise ProviderError(
             f"分析失敗（已嘗試 {count} 次）：{hint}。原檔未變更。",

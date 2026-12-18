@@ -31,6 +31,8 @@ class FakeSystem:
 
     def run(self, command, timeout):
         self.commands.append(tuple(command))
+        if command[1:] == ["--list-devices"]:
+            return subprocess.CompletedProcess(command, 0, "Available devices:\n  Vulkan0: AMD Radeon RX 7800 (8192 MiB, 6144 MiB free)", "")
         key = Path(command[0]).name
         return self.outputs.get(key, subprocess.CompletedProcess(command, 0, "ok\n", ""))
 
@@ -49,14 +51,12 @@ class DiagnosticsTests(unittest.TestCase):
             llama_server.chmod(0o700)
             system = FakeSystem(
                 paths={
-                    "nvidia-smi": "/usr/bin/nvidia-smi",
                     "llama-server": str(llama_server),
                     "notify-send": "/usr/bin/notify-send",
                     "qdbus6": "/usr/bin/qdbus6",
                     "ffmpeg": "/usr/bin/ffmpeg",
                 },
                 outputs={
-                    "nvidia-smi": subprocess.CompletedProcess([], 0, "NVIDIA RTX, 999, 8192\n", ""),
                     "llama-server": subprocess.CompletedProcess([], 0, "version 1\n", ""),
                     "qdbus6": subprocess.CompletedProcess([], 0, "actions\nbody\n", ""),
                     "ffmpeg": subprocess.CompletedProcess([], 0, "ffmpeg version 7\n", ""),
@@ -76,6 +76,8 @@ class DiagnosticsTests(unittest.TestCase):
                 port_probe=lambda _host, _port: errno.ECONNREFUSED,
             )
 
+            self.assertEqual(system.commands.count((str(llama_server), "--list-devices")), 1)
+            self.assertIn("Vulkan0", report.render_text())
             self.assertTrue(report.healthy)
             self.assertEqual(report.exit_code, 0)
             self.assertTrue(all(check.status is CheckStatus.PASS for check in report.checks))
@@ -112,7 +114,6 @@ class DiagnosticsTests(unittest.TestCase):
             model.touch()
             system = FakeSystem(
                 paths={
-                    "nvidia-smi": "/usr/bin/nvidia-smi",
                     "llama-server": "/usr/bin/llama-server",
                     "notify-send": "/usr/bin/notify-send",
                     "qdbus6": "/usr/bin/qdbus6",
@@ -151,7 +152,7 @@ class DiagnosticsTests(unittest.TestCase):
         )
         self.assertFalse(report.healthy)
         failed_names = {check.name for check in report.checks if check.status is CheckStatus.FAIL}
-        self.assertTrue({"GPU", "llama-server", "模型", "KDE 通知", "ffmpeg"} <= failed_names)
+        self.assertTrue({"llama-server", "模型", "KDE 通知", "ffmpeg"} <= failed_names)
 
     def test_model_path_operations_become_explicit_failures(self) -> None:
         model = Path("/model/gemma.gguf")

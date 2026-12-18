@@ -33,11 +33,8 @@ class MacOSMetalGpuTests(unittest.TestCase):
             calls.append((list(command), timeout))
             return _result(0, _profiler_json(APPLE_M5))
 
-        def which(_name):
-            self.fail("nvidia-smi must not be looked up on macOS")
-
         with patch.object(sys, "platform", "darwin"):
-            result = check_gpu(runner=runner, which=which)
+            result = check_macos_metal_gpu(runner=runner)
 
         self.assertEqual(result.status, CheckStatus.PASS)
         self.assertEqual(result.summary, "Apple M5（Metal 4）")
@@ -46,11 +43,11 @@ class MacOSMetalGpuTests(unittest.TestCase):
             calls, [(["/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"], 10.0)]
         )
 
-    def test_check_gpu_keeps_nvidia_path_off_macos(self) -> None:
+    def test_no_server_is_unknown_off_macos(self) -> None:
         with patch.object(sys, "platform", "linux"):
             result = check_gpu(runner=lambda *_args: _result(0), which=lambda _name: None)
-        self.assertEqual(result.status, CheckStatus.FAIL)
-        self.assertIn("nvidia-smi", result.summary)
+        self.assertEqual(result.status, CheckStatus.WARN)
+        self.assertIn("無法判定", result.summary)
 
     def test_gpu_explicitly_without_metal_fails(self) -> None:
         for gpu in (

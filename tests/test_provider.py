@@ -19,7 +19,7 @@ from mingtu_ai.config import LlamaServerConfig, ProviderConfig
 from mingtu_ai.course import CourseConsole
 from mingtu_ai.history import EventType, HistoryStore
 from mingtu_ai.notifications import NotificationService
-from mingtu_ai.runtime import ListenerOwnershipError
+from mingtu_ai.runtime import ListenerOwnershipError, ModelFileError, PortInUseError
 from mingtu_ai.models import AnalysisInput, NamingSuggestion
 from mingtu_ai.providers import LocalGemmaProvider, ProviderError
 from mingtu_ai.providers.local_gemma import ProviderInputError
@@ -196,6 +196,23 @@ class ProviderTests(unittest.TestCase):
                 with self.assertRaises(ProviderError):
                     provider.analyze(item)
                 self.assertEqual([c.kwargs["timeout"] for c in client.post.call_args_list], expected)
+
+    def test_startup_errors_keep_safe_specific_reason_without_a_request(self):
+        for error, code, hint in (
+            (ModelFileError, "model_file", "GGUF"),
+            (PortInUseError, "port_in_use", "3001"),
+        ):
+            with self.subTest(code=code):
+                runtime = FakeRuntime()
+                runtime.job = Mock(side_effect=error("private logs"))
+                client = Mock()
+                provider = LocalGemmaProvider(runtime, client=client)
+                with self.assertRaisesRegex(ProviderError, hint) as caught:
+                    provider.analyze(AnalysisInput(source_path=Path("x"), mime_type="text/plain", kind="text"))
+                self.assertEqual(caught.exception.details["attempts"][0]["code"], code)
+                self.assertNotIn("private logs", str(caught.exception))
+                runtime.job.assert_called_once()
+                client.post.assert_not_called()
 
     def test_retry_rechecks_listener_before_sending(self) -> None:
         runtime = FakeRuntime()
