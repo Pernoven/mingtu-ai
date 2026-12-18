@@ -101,10 +101,10 @@ class RuntimeTests(unittest.TestCase):
             projector.write_bytes(b"GGUF")
             config = self._config(root, mmproj_path=projector)
             runtime = LlamaServerRuntime(config)
-            with patch("mingtu_ai.runtime.llama_server.shutil.which", return_value="nvidia-smi"), patch("mingtu_ai.runtime.llama_server.subprocess.run", return_value=Mock(stdout="512\n")):
-                self.assertIn("--no-mmproj-offload", runtime.command)
-            with patch("mingtu_ai.runtime.llama_server.shutil.which", return_value="nvidia-smi"), patch("mingtu_ai.runtime.llama_server.subprocess.run", return_value=Mock(stdout="8192\n")):
-                self.assertNotIn("--no-mmproj-offload", runtime.command)
+            for free, cpu in [(512, True), (8192, False)]:
+                listing = f"Available devices:\n  CUDA0: NVIDIA GeForce (8192 MiB, {free} MiB free)"
+                with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, listing)):
+                    self.assertEqual("--no-mmproj-offload" in runtime.command, cpu)
             config.mmproj_offload = False
             with patch("mingtu_ai.runtime.llama_server.subprocess.run") as probe:
                 self.assertIn("--no-mmproj-offload", runtime.command)
@@ -119,7 +119,7 @@ class RuntimeTests(unittest.TestCase):
     ) -> bool:
         """Build the command on a fake Mac with a 4 GiB model pair."""
 
-        module = "mingtu_ai.runtime.llama_server"
+        module = "mingtu_ai.runtime.devices"
         gib = 1024**3
         pages = {"SC_PHYS_PAGES": (memory_gib or 0) * gib // 16384, "SC_PAGE_SIZE": 16384}
         sysconf = Mock(side_effect=OSError if memory_gib is None else pages.__getitem__)
@@ -131,7 +131,9 @@ class RuntimeTests(unittest.TestCase):
                 patch(f"{module}.sys.platform", "darwin"),
                 patch(f"{module}.platform.machine", return_value=machine),
                 patch(f"{module}.os.sysconf", sysconf, create=True),
-                patch(f"{module}.shutil.which", side_effect=AssertionError("no nvidia-smi on macOS")),
+                patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                    [], 0, "Available devices:\n  MTL0: Apple M5 (16384 MiB, 14000 MiB free)"
+                )),
                 patch.object(Path, "stat", return_value=Mock(st_size=2 * gib)),
             ):
                 command = runtime.command
