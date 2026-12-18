@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 import errno
 import json
@@ -11,13 +11,15 @@ import os
 from pathlib import Path
 import re
 import shutil
-import socket
 import subprocess
+import sys
 import tempfile
-from typing import Any
+from typing import Any, Literal
 
-from mingtu_ai.config import resolve_llama_server_path
+from mingtu_ai.config import LlamaServerConfig, resolve_llama_server_path
 from mingtu_ai.notifications import has_desktop_session
+from mingtu_ai.runtime.devices import CommandRunner, plan_projector, probe_devices
+from mingtu_ai.runtime.llama_server import probe_server_port
 
 
 class CheckStatus(StrEnum):
@@ -76,7 +78,6 @@ class DoctorReport:
         return "\n".join(lines)
 
 
-CommandRunner = Callable[[Sequence[str], float], subprocess.CompletedProcess[str]]
 Which = Callable[[str], str | None]
 PortProbe = Callable[[str, int], int]
 
@@ -94,11 +95,10 @@ def _run_command(command: Sequence[str], timeout: float) -> subprocess.Completed
 
 
 def _probe_port(host: str, port: int) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        try:
-            probe.bind((host, port))
-        except OSError as exc:
-            return exc.errno or errno.EIO
+    try:
+        probe_server_port(host, port)
+    except OSError as exc:
+        return exc.errno or errno.EIO
     # Reuse ECONNREFUSED as the established "available" result understood by
     # check_port.  A successful bind is stronger evidence than a refused connect
     # because a bound-but-not-listening socket also blocks llama-server startup.
@@ -125,46 +125,38 @@ _LEGACY_METAL_FAMILY = re.compile(r"spdisplays_metalfamily_[a-z0-9_]+")
 _METAL_EXPLICITLY_UNSUPPORTED = frozenset({"spdisplays_notsupported", "spdisplays_unsupported"})
 
 
-def check_gpu(*, runner: CommandRunner, which: Which) -> CheckResult:
-    if sys.platform == "darwin":
-        # macOS has no NVIDIA driver; llama.cpp uses the Metal backend there.
-        return check_macos_metal_gpu(runner=runner)
-    executable = which("nvidia-smi")
-    if not executable:
-        return CheckResult("GPU", CheckStatus.FAIL, "找不到 nvidia-smi")
-    try:
-        result = runner(
-            [
-                executable,
-                "--query-gpu=name,driver_version,memory.total",
-                "--format=csv,noheader,nounits",
-            ],
-            5.0,
+def check_gpu(
+    *, runner: CommandRunner, which: Which, config: LlamaServerConfig | None = None,
+) -> CheckResult:
+    if config is None:
+        config = LlamaServerConfig(binary=resolve_llama_server_path(which=which))
+    inventory = probe_devices(config.binary, runner)
+    plan = plan_projector(config, inventory)
+    mode = {True: "gpu", False: "cpu", "auto": "auto"}[config.mmproj_offload]
+    descriptions = []
+    for device in inventory.devices:
+        budget = f"{device.budget_mib} MiB" if device.budget_mib is not None else "未知"
+        descriptions.append(
+            f"{device.name} {device.description}（可用 {device.free_mib}/{device.total_mib} MiB，"
+            f"記憶體類型推估：{device.memory_kind}，預算估計 {budget}）"
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return CheckResult("GPU", CheckStatus.WARN, f"無法完成 GPU 查詢：{exc}")
-    output = (result.stdout or "").strip()
-    error = (result.stderr or "").strip()
-    if result.returncode == 0 and output:
-        return CheckResult("GPU", CheckStatus.PASS, output, {"tool": executable})
-    combined = error or output or f"nvidia-smi exited {result.returncode}"
-    if _permission_limited(combined):
-        return CheckResult(
-            "GPU",
-            CheckStatus.WARN,
-            f"目前執行環境無權查詢 GPU，不判定為未安裝：{combined}",
-        )
-    if "couldn't communicate with the nvidia driver" in combined.casefold():
-        return CheckResult(
-            "GPU",
-            CheckStatus.WARN,
-            "nvidia-smi 無法與驅動通訊；可能是驅動狀態或目前隔離環境限制，"
-            f"不誤判為無 GPU：{combined}",
-        )
-    return CheckResult("GPU", CheckStatus.FAIL, f"nvidia-smi 查詢失敗：{combined}")
-
-
-import sys
+    devices = "、".join(descriptions) or inventory.reason
+    target = plan.device or {"cpu": "CPU", "gpu": "GPU", "disabled": "停用"}[plan.target]
+    reason = "" if plan.reason == devices else f"（{plan.reason}）"
+    summary = (
+        f"{devices}；語言模型 n_gpu_layers={config.n_gpu_layers}；"
+        f"圖片編碼 {mode} → {target}{reason}"
+    )
+    details = {
+        "status": inventory.status,
+        "reason": inventory.reason,
+        "devices": [asdict(device) for device in inventory.devices],
+        "n_gpu_layers": config.n_gpu_layers,
+        "mmproj_offload": mode,
+        "projector": asdict(plan),
+    }
+    status = CheckStatus.PASS if inventory.devices else CheckStatus.WARN
+    return CheckResult("GPU", status, summary, details)
 
 
 def check_llama_server(
@@ -442,12 +434,17 @@ def check_watch_directory(path: Path | str, *, created_on_start: bool = False) -
 
     directory = Path(path).expanduser()
     name = f"監控目錄 {directory}"
-    if not directory.exists() and not directory.is_symlink():
-        if created_on_start:
-            return _check_creatable_directory(name, directory)
-        return CheckResult(name, CheckStatus.FAIL, "目錄不存在")
-    if not directory.is_dir():
-        return CheckResult(name, CheckStatus.FAIL, "路徑不是目錄")
+    try:
+        if not directory.exists() and not directory.is_symlink():
+            if created_on_start:
+                return _check_creatable_directory(name, directory)
+            return CheckResult(name, CheckStatus.FAIL, "目錄不存在")
+        if not directory.is_dir():
+            return CheckResult(name, CheckStatus.FAIL, "路徑不是目錄")
+    except OSError as exc:
+        # For example, a parent folder that cannot be entered. Report it here so
+        # the remaining checks still run.
+        return CheckResult(name, CheckStatus.FAIL, f"無法檢查目錄：{exc}")
     if not os.access(directory, os.R_OK | os.X_OK):
         return CheckResult(name, CheckStatus.FAIL, "目錄無法讀取或進入")
     try:
@@ -469,7 +466,8 @@ def _check_creatable_directory(name: str, directory: Path) -> CheckResult:
     return CheckResult(
         name,
         CheckStatus.WARN,
-        "目錄尚未建立；啟動監控時會自動建立",
+        "目錄尚未建立；使用此預設路徑啟動監控時會自動建立。"
+        "首次使用終端模式請先執行 --setup 選擇已存在的資料夾，或以 --watch 指定資料夾",
     )
 
 
@@ -568,6 +566,8 @@ def run_doctor(
     model_path: Path | str | None = None,
     mmproj_path: Path | str | None = None,
     llama_server_path: Path | str | None = None,
+    mmproj_offload: bool | Literal["auto"] = "auto",
+    n_gpu_layers: int | Literal["auto", "all"] = "auto",
     watch_directories: Sequence[Path | str] = (),
     created_on_start: Sequence[Path | str] = (),
     host: str = "127.0.0.1",
@@ -579,10 +579,15 @@ def run_doctor(
 ) -> DoctorReport:
     env = os.environ if environ is None else environ
     find_tool = which or shutil.which
+    config = LlamaServerConfig(
+        binary=resolve_llama_server_path(llama_server_path, environ=env, which=which),
+        model_path=model_path, mmproj_path=mmproj_path,
+        mmproj_offload=mmproj_offload, n_gpu_layers=n_gpu_layers,
+    )
     checks = [
-        check_gpu(runner=runner, which=find_tool),
+        check_gpu(runner=runner, which=find_tool, config=config),
         check_llama_server(
-            runner=runner, which=which, configured_path=llama_server_path, environ=env,
+            runner=runner, which=which, configured_path=config.binary, environ=env,
         ),
         check_model(model_path),
         check_notifications(runner=runner, which=find_tool, environ=env),
@@ -590,6 +595,9 @@ def run_doctor(
     ]
     if mmproj_path is not None:
         checks.insert(3, check_mmproj(mmproj_path))
+    if sys.platform == "darwin":
+        metal = check_macos_metal_gpu(runner=runner)
+        checks.append(CheckResult("系統 Metal", metal.status, metal.summary, metal.details))
     creatable = {Path(path).expanduser() for path in created_on_start}
     checks.extend(
         check_watch_directory(path, created_on_start=Path(path).expanduser() in creatable)

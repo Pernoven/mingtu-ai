@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 import ipaddress
 import os
 from pathlib import Path
 import re
-import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
+from typing import BinaryIO
 
 import httpx
 
 from mingtu_ai.config import LLAMA_SERVER_NOT_FOUND, LlamaServerConfig
+from mingtu_ai.runtime.devices import ProjectorPlan, plan_projector
 
 
 class RuntimeStartError(RuntimeError):
@@ -31,8 +34,72 @@ class PortInUseError(RuntimeStartError):
     """Port 3001 is already held by some other process."""
 
 
+class ModelFileError(RuntimeStartError):
+    """A configured model or projector could not be opened or parsed."""
+
+
 class ListenerOwnershipError(RuntimeStartError):
     """The loopback listener cannot be proven to belong to the owned child."""
+
+
+class _EarlyExit(RuntimeStartError):
+    """A child exited by itself during startup."""
+
+
+class _ProjectorGPUError(RuntimeStartError):
+    """The child reported a projector-specific GPU failure before exiting."""
+
+
+class _StartupLog:
+    """Drain the pipe continuously, keeping only a bounded, transient startup tail."""
+
+    def __init__(self) -> None:
+        self._tail: deque[bytes] = deque(maxlen=48)
+        self._done = threading.Event()
+        self._reader: threading.Thread | None = None
+
+    def start(self, stream: BinaryIO) -> None:
+        self._reader = threading.Thread(target=self._drain, args=(stream,), daemon=True)
+        self._reader.start()
+
+    def _drain(self, stream: BinaryIO) -> None:
+        with stream:
+            while chunk := stream.readline(4096):
+                if not self._done.is_set():
+                    self._tail.append(chunk)
+
+    def discard(self) -> None:
+        self._done.set()
+        self._tail.clear()
+
+    def failure(self, exit_error: _EarlyExit) -> RuntimeStartError | None:
+        if self._reader is None:
+            return None
+        self._reader.join(timeout=1)
+        if self._reader.is_alive():
+            return None
+        tail = b"".join(self._tail).decode("utf-8", errors="replace").lower()
+        if "address already in use" in tail:
+            return PortInUseError(f"{exit_error}: address already in use")
+        if "failed to bind" in tail:
+            return RuntimeStartError(f"{exit_error}: failed to bind")
+        if re.search(r"invalid (?:gguf|magic)|failed to open .*gguf|gguf_init_from_file: failed", tail):
+            return ModelFileError(f"{exit_error}: cannot read GGUF model or projector")
+        if re.search(r"failed to open|no such file|permission denied", tail):
+            return None
+        # Generic CUDA errors and generic projector errors alone are inconclusive.
+        for line in tail.splitlines():
+            if not re.search(r"\b(?:mmproj|projector|clip|mtmd)\b|clip_|mtmd_", line):
+                continue
+            if not re.search(r"\b(?:gpu|cuda|vulkan|metal|mtl|sycl|hip|rocm|vram|opencl)", line):
+                continue
+            if re.search(
+                r"out of (?:device )?memory|failed to (?:alloc|init|offload)|"
+                r"allocation failed|offload failed|failed to load (?:mmproj|projector) on gpu",
+                line,
+            ):
+                return _ProjectorGPUError(f"{exit_error}: GPU projector load failed")
+        return None
 
 
 _SOCKET_LINK = re.compile(r"^socket:\[(\d+)]$")
@@ -111,9 +178,6 @@ def _listening_socket_inodes(
             if address_hex.upper() in addresses and local_port.upper() == port_hex:
                 inodes.add(inode)
     return inodes
-
-
-import sys
 
 
 def _listener_is_owned(
@@ -204,6 +268,18 @@ def _darwin_listener_is_owned(
     return False
 
 
+def probe_server_port(host: str, port: int) -> None:
+    """Try the same bind for diagnostics, initial launch and post-exit checks."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        # POSIX can reuse TIME_WAIT. On Windows this could bind a live port.
+        if os.name == "posix":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind((host, port))
+    finally:
+        probe.close()
+
+
 class LlamaServerRuntime:
     """Start, health-check, share, and stop an owned llama-server process.
 
@@ -232,6 +308,9 @@ class LlamaServerRuntime:
     def command(self) -> tuple[str, ...]:
         """Return the fully constrained command without starting it."""
 
+        return self._command(plan_projector(self.config))
+
+    def _command(self, plan: ProjectorPlan) -> tuple[str, ...]:
         if self.config.binary is None:
             raise RuntimeStartError(LLAMA_SERVER_NOT_FOUND)
         if self.config.model_path is None:
@@ -264,36 +343,14 @@ class LlamaServerRuntime:
         ]
         if self.config.mmproj_path is not None:
             command.extend(("--mmproj", str(self.config.mmproj_path)))
-            if not self._offload_projector():
+            if plan.target == "cpu":
                 command.append("--no-mmproj-offload")
+            elif plan.device:
+                command.extend(("--mmproj-device", plan.device))
+            else:
+                command.append("--mmproj-offload")
         command.extend(self.config.extra_args)
         return tuple(command)
-
-    def _offload_projector(self) -> bool:
-        """Keep the projector on CPU when current VRAM cannot fit the models.
-
-        llama.cpp fits the language model automatically, but its projector
-        memory probe can itself abort on a busy GPU. Query once per model start,
-        never from the resident's idle loop. Unsupported probes use CPU.
-        """
-        if self.config.mmproj_offload != "auto":
-            return self.config.mmproj_offload
-        if self.config.n_gpu_layers == 0:
-            return False
-        binary = shutil.which("nvidia-smi")
-        if binary is None:
-            return False
-        try:
-            result = subprocess.run(
-                [binary, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2,
-                check=True,
-            )
-            available = int(result.stdout.splitlines()[0].strip()) * 1024 * 1024
-            required = self.config.model_path.stat().st_size + self.config.mmproj_path.stat().st_size
-            return available >= required + 1024 * 1024 * 1024
-        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-            return False
 
     def ensure_started(self) -> None:
         """Start the child if needed and wait for an explicit healthy response."""
@@ -310,25 +367,47 @@ class LlamaServerRuntime:
         self._assert_port_available()
         self._validate_local_files()
 
+        plan = plan_projector(self.config)
+        try:
+            self._launch(plan)
+        except _ProjectorGPUError:
+            if self.config.mmproj_offload != "auto":
+                raise
+            # _launch reaped our child. Never signal the owner of a new listener.
+            self._wait_until_port_released()
+            self._assert_port_available()
+            self._launch(ProjectorPlan("cpu", "GPU 圖片編碼器載入失敗"))
+
+    def _launch(self, plan: ProjectorPlan) -> None:
+        capture = plan.target == "gpu" and self.config.mmproj_offload == "auto"
         try:
             process = subprocess.Popen(
-                self.command,
+                self._command(plan),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE if capture else subprocess.DEVNULL,
                 close_fds=True,
             )
         except OSError as exc:
             raise RuntimeStartError("could not launch the configured llama-server") from exc
 
         self._process = process
+        log = _StartupLog()
         try:
+            if capture and process.stderr is not None:
+                log.start(process.stderr)
             self._wait_until_healthy(process)
-        except BaseException:
+        except BaseException as exc:
             self._stop_process(process)
             if self._process is process:
                 self._process = None
+            if isinstance(exc, _EarlyExit) and process.poll() is not None:
+                failure = log.failure(exc)
+                if failure is not None:
+                    raise failure from exc
             raise
+        finally:
+            log.discard()
 
     def _validate_local_files(self) -> None:
         binary = self.config.binary
@@ -337,21 +416,17 @@ class LlamaServerRuntime:
         if not binary.is_file():
             raise RuntimeStartError(f"configured llama-server binary does not exist: {binary}")
         if self.config.model_path is None or not self.config.model_path.is_file():
-            raise RuntimeStartError("configured local GGUF model does not exist")
+            raise ModelFileError("configured local GGUF model does not exist")
         if self.config.mmproj_path is not None and not self.config.mmproj_path.is_file():
-            raise RuntimeStartError("configured local multimodal projector does not exist")
+            raise ModelFileError("configured local multimodal projector does not exist")
 
     def _assert_port_available(self) -> None:
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind((self.config.host, self.config.port))
+            probe_server_port(self.config.host, self.config.port)
         except OSError as exc:
             raise PortInUseError(
                 f"{self.config.host}:{self.config.port} is already in use; no process was stopped"
             ) from exc
-        finally:
-            probe.close()
 
     def _wait_until_healthy(self, process: subprocess.Popen[bytes]) -> None:
         deadline = time.monotonic() + self.config.health_timeout_seconds
@@ -360,7 +435,7 @@ class LlamaServerRuntime:
             while time.monotonic() < deadline:
                 return_code = process.poll()
                 if return_code is not None:
-                    raise RuntimeStartError(
+                    raise _EarlyExit(
                         f"owned llama-server exited before becoming healthy (code {return_code})"
                     )
                 try:
@@ -483,16 +558,11 @@ class LlamaServerRuntime:
     def _wait_until_port_released(self) -> None:
         deadline = time.monotonic() + self.config.stop_timeout_seconds
         while time.monotonic() < deadline:
-            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
-                probe.bind((self.config.host, self.config.port))
-            except OSError:
-                time.sleep(0.05)
-            else:
+                self._assert_port_available()
                 return
-            finally:
-                probe.close()
+            except PortInUseError:
+                time.sleep(0.05)
         raise RuntimeStopError(
             f"{self.config.host}:{self.config.port} remained occupied after the owned process exited"
         )

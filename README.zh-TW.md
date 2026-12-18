@@ -67,6 +67,8 @@ env PYTHONPATH=src python -m mingtu_ai
 
 準備已安裝的 `llama-server` 和相容的本機 GGUF 模型，把範例的模型路徑換成自己的路徑。分析截圖時，若模型需要 projector，可另外傳入 `--mmproj`。 [llama.cpp 官方伺服器文件](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [Google 官方 Gemma GGUF](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf)
 
+用 `--mmproj-offload auto|gpu|cpu` 選擇本次圖片編碼方式。搭配同一組模型與 projector 執行 `--doctor`，可查看裝置清單、預計使用的顯卡及選擇原因。詳見[圖片編碼與 GPU 選擇](docs/operations.md#圖片編碼與-gpu-選擇)。
+
 用 Fish 建立暫存資料夾和一個名稱簡單的測試檔。
 
 ```fish

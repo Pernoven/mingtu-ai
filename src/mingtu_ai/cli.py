@@ -133,6 +133,10 @@ def build_parser(
         type=Path,
         help="本地 GGUF 模型路徑（或 MINGTU_AI_MODEL）",
     )
+    parser.add_argument(
+        "--mmproj-offload", choices=("auto", "gpu", "cpu"), default="auto",
+        help="僅設定本次圖片編碼方式（預設 auto），不改變語言模型的 GPU 層數",
+    )
     projector = parser.add_mutually_exclusive_group()
     projector.add_argument(
         "--mmproj",
@@ -191,6 +195,7 @@ def _config_from_args(
                 environ=environ,
             ),
             model_path=_setting_path(args.model, "model", environ, "MINGTU_AI_MODEL"),
+            mmproj_offload={"auto": "auto", "gpu": True, "cpu": False}[args.mmproj_offload],
             mmproj_path=_setting_path(args.mmproj, "mmproj", environ, "MINGTU_AI_MMPROJ"),
         )
     )
@@ -364,6 +369,8 @@ def _settings_command(args, environ, out: TextIO) -> bool:
             ("model", llama.model_path),
             ("mmproj", llama.mmproj_path),
             ("llama-server", llama.binary),
+            ("n-gpu-layers", llama.n_gpu_layers),
+            ("mmproj-offload", args.mmproj_offload),
             ("history-db", _history_path(args, environ)),
         ):
             print(f"{name}: {value or '未設定'}", file=out)
@@ -425,6 +432,8 @@ def main(
             model_path=llama.model_path,
             mmproj_path=llama.mmproj_path,
             llama_server_path=llama.binary,
+            mmproj_offload=llama.mmproj_offload,
+            n_gpu_layers=llama.n_gpu_layers,
             watch_directories=doctor_watches,
             created_on_start=_macos_default_watch_directories(doctor_watches, environ),
             host="127.0.0.1",

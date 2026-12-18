@@ -9,12 +9,12 @@ cd /path/to/命圖AI
 
 `--doctor` 會實際檢查：
 
-- GPU：Linux／Windows 檢查 `nvidia-smi` 可執行與 GPU query；macOS 以 `/usr/sbin/system_profiler SPDisplaysDataType -json` 確認支援 Metal 的 GPU，無法判定時為 `WARN`。
+- GPU 使用與本次啟動相同的 `llama-server --list-devices`，分開顯示語言模型及圖片編碼的選擇。macOS 另以 `system_profiler` 檢查系統 Metal 支援。
 - 指定的 `llama-server --version`。
 - 模型路徑、一般檔案、讀取權限與 `GGUF` file header；若指定 `--mmproj`，projector 也必須是可讀的一般檔案且具有 `GGUF` 檔頭。
 - KDE / Freedesktop notification service 與 `actions` capability。
 - 是否可綁定 `127.0.0.1:3001`。
-- 每個監控目錄的實際空檔建立 / 刪除權限。macOS 專用的預設資料夾 `~/Pictures/Screenshots` 若尚未建立，只要上層資料夾可寫入就報 `WARN`（啟動監控時會自動建立；沙盒或隱私權限仍可能讓建立失敗），doctor 本身不建立。
+- 每個監控目錄的實際空檔建立 / 刪除權限。macOS 專用的預設資料夾 `~/Pictures/Screenshots` 若尚未建立，只要上層資料夾可寫入就報 `WARN`（使用此預設路徑啟動監控時會自動建立；沙盒或隱私權限仍可能讓建立失敗），doctor 本身不建立。首次使用終端模式須先執行 `--setup` 選擇已存在的資料夾，或以 `--watch` 指定資料夾。上層資料夾無法進入或寫入時報 `FAIL`，其餘檢查照常完成。
 - `ffmpeg -version`。
 
 `WARN` 表示無法確定或可降級，例如 sandbox 拒絕 GPU、socket 或 D-Bus probe。`FAIL` 表示必要條件未通過。Doctor 不會終止 port 占用者、安裝套件或下載模型。
@@ -73,9 +73,35 @@ Office 文件的 ZIP 容器尚未可讀時，常駐程式會等下一次檔案�
 python scripts/verify_resident.py --model /path/to/model.gguf --mmproj /path/to/mmproj.gguf --output /tmp/mingtu-resident-result.json
 ```
 
-命名模型預設使用 llama.cpp 的 `--n-gpu-layers auto --fit on --parallel 1`，由引擎依可用記憶體配置單一工作槽。啟動模型時才查詢 NVIDIA 的空閒 VRAM；若不足以容納模型、projector 檔案大小加 1 GiB 餘裕，或無法可靠查詢，projector 會使用 CPU，避免在 GPU 很忙時因載入圖片編碼器而中止。這個檔案大小比較只是保守的啟發式，不能保證面對其他程式同時配置 VRAM 時永不 OOM；CPU 圖片處理也會較慢。Python 設定仍可明確指定 GPU 層數及 `mmproj_offload`。
+### 圖片編碼與 GPU 選擇
 
-參數依據：[llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)、[NVIDIA nvidia-smi](https://docs.nvidia.com/deploy/nvidia-smi/index.html)。
+先用同一個執行檔和同一組模型診斷與試跑。以下範例使用 fish，請代換三個路徑。
+
+```fish
+set models --llama-server /path/to/llama-server --model /path/to/model.gguf --mmproj /path/to/mmproj.gguf
+mingtu-ai --doctor $models
+mingtu-ai --doctor $models --json
+mingtu-ai --once benchmark/dataset/generated/gemma4-smoke-shapes.png $models --mmproj-offload auto
+```
+
+語言模型預設沿用 `--n-gpu-layers auto --fit on --parallel 1`。圖片編碼模式只影響本次執行，沒有提供 projector 時停用。CLI 直接設定 Python 的 `LlamaServerConfig.mmproj_offload`，不寫入已儲存的設定。
+
+| CLI | Python | 圖片編碼器的處理 |
+| --- | --- | --- |
+| `auto`（預設） | `"auto"` | 若 `n_gpu_layers=0` 就用 CPU，其餘情況依裝置記憶體決定。 |
+| `cpu` | `False` | 一律加上 `--no-mmproj-offload`。 |
+| `gpu` | `True` | 優先於 `n_gpu_layers=0`，直接要求 `--mmproj-offload`，由 llama.cpp 選卡。略過容量保護與自動重試，實際加速取決於後端。 |
+
+診斷與模型啟動都使用選定的 `llama-server --list-devices`。診斷顯示當下預估，啟動時的 `auto` 會重新讀取可用量，閒置和重用已啟動的模型時不輪詢。JSON 的 GPU 項目在 `details` 分列裝置、`n_gpu_layers`、`mmproj_offload` 和 `projector` 決策。文字版顯示同一項目的 `summary`。
+
+- 清單明確為空時顯示 `none`。查詢超過 5 秒、參數不支援、權限受限、後端初始化失敗或格式無法辨認時顯示 `unknown`。兩者都會顯示 WARN，`auto` 改用 CPU。執行檔或模型本身缺失仍會分別報 FAIL。
+- 每張卡獨立計算預算，選可用預算最高者，同值取清單中第一張。需容納兩個模型檔案的大小加 1 GiB 餘裕，條件不足時用 CPU。符合條件時以 `--mmproj-device` 指定同一張卡，不合併不同 GPU 的記憶體。請先確認所用版本的 `--help` 列出此選項。舊版若僅支援列出裝置，可先指定 `cpu`。
+- NVIDIA 也使用該裝置回報的可用量。獨立顯存與共享記憶體類型依型號線索推估，沒有可靠線索就顯示未知。Apple Silicon 的 Metal 預算再取與實體記憶體一半的較小值，無法取得實體容量、Intel Mac 或 Rosetta 下的 Python 在 `auto` 使用 CPU。估算未另計 context，也無法預留其他程式接下來會占用的記憶體。
+- 只有 `auto` 選擇 GPU、子程序在健康檢查前自行退出，且啟動訊息明確指出圖片編碼器的 GPU 初始化或記憶體配置失敗時，才會在確認子程序已退出且 3001 可綁定後，以 CPU 圖片編碼重啟一次。只暫存有大小限制的啟動訊息，不寫入歷史紀錄。單獨的 GPU 錯誤、模型檔錯誤、埠衝突和健康檢查逾時不會觸發這次重試。
+
+參閱 [llama-server 官方參數](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)、[llama.cpp 後端建置說明](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md)及[本次驗證結果](validation/gpu-projector.md)。
+
+### 佇列與通知
 
 檔案短時間大量進入時，daemon 會保留最多 256 個 pending tasks，不會無限擴張佇列。超過上限的每個檔案會成為明確的 `FAILED` task，history 的 `analysis` failure 與 stderr/desktop error 可看到 `QueueCapacityError`；monitor 會繼續輪詢後續事件。這是 overload admission policy，不是 inotify overflow；只有 kernel 已報告 overflow 時才需停止 monitor 並重新驗證。
 
@@ -113,9 +139,9 @@ Doctor 會將這種 `PermissionError` / `OSError` 明確回報為 **FAIL**，不
 
 命圖 AI 會停止本次 model task，保留原檔，並明確報錯。請由使用者自行判斷占用者是否屬於他目前的工作；專案不會提供或執行 kill 指令。`localhost:3000` 不在命圖 AI 範圍內，永遠不應被清理。
 
-### `nvidia-smi` 在 sandbox 失敗
+### GPU 查詢出現 WARN
 
-若 error 是 permission / isolation 限制，doctor 會報 `WARN` 而不誤判為沒有 GPU。請在實際 KDE user session 的終端再執行 doctor。若仍失敗，再依 NVIDIA / CachyOS 的官方驅動診斷流程處理。
+在實際使用的終端機，以同一個執行檔跑 `llama-server --list-devices`。若只有隔離環境無法初始化 GPU，請在桌面工作階段重跑診斷。若仍無法列出裝置，請核對 llama.cpp 的建置後端及驅動。圖片編碼不需要 `nvidia-smi`。
 
 ### 有通知但沒有 actions
 

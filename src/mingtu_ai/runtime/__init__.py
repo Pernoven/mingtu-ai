@@ -3,6 +3,7 @@
 from .llama_server import (
     ListenerOwnershipError,
     LlamaServerRuntime,
+    ModelFileError,
     PortInUseError,
     RuntimeStartError,
     RuntimeStopError,
@@ -11,6 +12,7 @@ from .llama_server import (
 __all__ = [
     "ListenerOwnershipError",
     "LlamaServerRuntime",
+    "ModelFileError",
     "PortInUseError",
     "RuntimeStartError",
     "RuntimeStopError",

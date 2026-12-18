@@ -93,6 +93,7 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             LlamaServerConfig(n_gpu_layers=-1)
 
+    @patch("mingtu_ai.runtime.llama_server.sys.platform", "linux")
     def test_busy_gpu_keeps_projector_on_cpu_without_forcing_gpu_layers(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -100,14 +101,59 @@ class RuntimeTests(unittest.TestCase):
             projector.write_bytes(b"GGUF")
             config = self._config(root, mmproj_path=projector)
             runtime = LlamaServerRuntime(config)
-            with patch("mingtu_ai.runtime.llama_server.shutil.which", return_value="nvidia-smi"), patch("mingtu_ai.runtime.llama_server.subprocess.run", return_value=Mock(stdout="512\n")):
-                self.assertIn("--no-mmproj-offload", runtime.command)
-            with patch("mingtu_ai.runtime.llama_server.shutil.which", return_value="nvidia-smi"), patch("mingtu_ai.runtime.llama_server.subprocess.run", return_value=Mock(stdout="8192\n")):
-                self.assertNotIn("--no-mmproj-offload", runtime.command)
+            for free, cpu in [(512, True), (8192, False)]:
+                listing = f"Available devices:\n  CUDA0: NVIDIA GeForce (8192 MiB, {free} MiB free)"
+                with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, listing)):
+                    self.assertEqual("--no-mmproj-offload" in runtime.command, cpu)
             config.mmproj_offload = False
             with patch("mingtu_ai.runtime.llama_server.subprocess.run") as probe:
                 self.assertIn("--no-mmproj-offload", runtime.command)
                 probe.assert_not_called()
+
+    def _mac_projector_on_cpu(
+        self,
+        *,
+        memory_gib: int | None = 16,
+        machine: str = "arm64",
+        **settings: object,
+    ) -> bool:
+        """Build the command on a fake Mac with a 4 GiB model pair."""
+
+        module = "mingtu_ai.runtime.devices"
+        gib = 1024**3
+        pages = {"SC_PHYS_PAGES": (memory_gib or 0) * gib // 16384, "SC_PAGE_SIZE": 16384}
+        sysconf = Mock(side_effect=OSError if memory_gib is None else pages.__getitem__)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = self._config(root, mmproj_path=root / "mmproj.gguf", **settings)
+            runtime = LlamaServerRuntime(config)
+            with (
+                patch(f"{module}.sys.platform", "darwin"),
+                patch(f"{module}.platform.machine", return_value=machine),
+                patch(f"{module}.os.sysconf", sysconf, create=True),
+                patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                    [], 0, "Available devices:\n  MTL0: Apple M5 (16384 MiB, 14000 MiB free)"
+                )),
+                patch.object(Path, "stat", return_value=Mock(st_size=2 * gib)),
+            ):
+                command = runtime.command
+        return "--no-mmproj-offload" in command
+
+    def test_apple_silicon_offloads_projector_when_half_the_memory_fits(self) -> None:
+        # Two 2 GiB files plus 1 GiB of headroom need 5 GiB, so 10 GiB installed.
+        self.assertFalse(self._mac_projector_on_cpu(memory_gib=16))
+        self.assertFalse(self._mac_projector_on_cpu(memory_gib=10))
+        self.assertTrue(self._mac_projector_on_cpu(memory_gib=9))
+        self.assertTrue(self._mac_projector_on_cpu(memory_gib=8))
+
+    def test_mac_projector_stays_on_cpu_when_unsupported_or_unknown(self) -> None:
+        self.assertTrue(self._mac_projector_on_cpu(machine="x86_64", memory_gib=64))
+        self.assertTrue(self._mac_projector_on_cpu(memory_gib=None))
+
+    def test_explicit_projector_and_gpu_layer_settings_win_on_mac(self) -> None:
+        self.assertTrue(self._mac_projector_on_cpu(mmproj_offload=False))
+        self.assertFalse(self._mac_projector_on_cpu(mmproj_offload=True, memory_gib=8))
+        self.assertTrue(self._mac_projector_on_cpu(n_gpu_layers=0))
 
     def test_occupied_port_only_reports_and_never_spawns(self) -> None:
         runtime = LlamaServerRuntime(LlamaServerConfig(model_path=Path("model.gguf")))

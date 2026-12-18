@@ -80,6 +80,8 @@ Enter an existing watch folder, then a GGUF file or a directory containing model
 
 Use an existing `llama-server` and a compatible local GGUF model. Replace the example model path with your own. For screenshots, pass the matching projector with `--mmproj` when the model requires it. [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [Google's Gemma GGUF files](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf)
 
+Use `--mmproj-offload auto|gpu|cpu` to choose how images are encoded for this run. Run `--doctor` with the same model and projector to see available devices and the proposed selection. [Device selection and fallback](docs/operations.md#圖片編碼與-gpu-選擇)
+
 In Fish, create a temporary watch directory and an example file with an uninformative name.
 
 ```fish

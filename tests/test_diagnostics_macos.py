@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 import io
 import json
 import os
@@ -17,6 +18,7 @@ from mingtu_ai.diagnostics.doctor import (
     check_gpu,
     check_macos_metal_gpu,
     check_watch_directory,
+    run_doctor,
 )
 
 
@@ -43,11 +45,8 @@ class MacOSMetalGpuTests(unittest.TestCase):
             calls.append((list(command), timeout))
             return _result(0, _profiler_json(APPLE_M5))
 
-        def which(_name):
-            self.fail("nvidia-smi must not be looked up on macOS")
-
         with patch.object(sys, "platform", "darwin"):
-            result = check_gpu(runner=runner, which=which)
+            result = check_macos_metal_gpu(runner=runner)
 
         self.assertEqual(result.status, CheckStatus.PASS)
         self.assertEqual(result.summary, "Apple M5（Metal 4）")
@@ -56,11 +55,11 @@ class MacOSMetalGpuTests(unittest.TestCase):
             calls, [(["/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"], 10.0)]
         )
 
-    def test_check_gpu_keeps_nvidia_path_off_macos(self) -> None:
+    def test_no_server_is_unknown_off_macos(self) -> None:
         with patch.object(sys, "platform", "linux"):
             result = check_gpu(runner=lambda *_args: _result(0), which=lambda _name: None)
-        self.assertEqual(result.status, CheckStatus.FAIL)
-        self.assertIn("nvidia-smi", result.summary)
+        self.assertEqual(result.status, CheckStatus.WARN)
+        self.assertIn("無法判定", result.summary)
 
     def test_gpu_explicitly_without_metal_fails(self) -> None:
         for gpu in (
@@ -189,7 +188,9 @@ class WatchFolderCreatedOnStartTests(unittest.TestCase):
             result = check_watch_directory(dedicated, created_on_start=True)
 
             self.assertEqual(result.status, CheckStatus.WARN)
-            self.assertIn("自動建立", result.summary)
+            self.assertIn("使用此預設路徑啟動監控時會自動建立", result.summary)
+            self.assertIn("--setup", result.summary)
+            self.assertIn("--watch", result.summary)
             self.assertFalse(dedicated.parent.exists())
 
     def test_missing_other_folder_is_still_fail(self) -> None:
@@ -211,7 +212,7 @@ class WatchFolderCreatedOnStartTests(unittest.TestCase):
                 pictures.chmod(0o700)
 
             self.assertEqual(result.status, CheckStatus.FAIL)
-            self.assertIn("無法", result.summary)
+            self.assertIn("目錄不存在，且無法在", result.summary)
 
     @unittest.skipIf(os.name == "nt", "symlinks need extra privileges on Windows")
     def test_dangling_symlink_at_default_folder_is_fail(self) -> None:
@@ -230,6 +231,49 @@ class WatchFolderCreatedOnStartTests(unittest.TestCase):
             result = check_watch_directory(Path(temporary), created_on_start=True)
 
             self.assertEqual(result.status, CheckStatus.PASS)
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs POSIX permissions as non-root")
+    def test_blocked_parent_is_fail_and_the_report_is_complete(self) -> None:
+        for mode in (0o600, 0o500):
+            for as_json in (True, False):
+                with self.subTest(mode=oct(mode), json=as_json), tempfile.TemporaryDirectory() as temporary:
+                    home = Path(temporary)
+                    pictures = home / "Pictures"
+                    pictures.mkdir()
+                    output = io.StringIO()
+                    pictures.chmod(mode)
+                    try:
+                        with (
+                            patch.object(sys, "platform", "darwin"),
+                            patch("mingtu_ai.desktop_paths.macos_screencapture_location", return_value=None),
+                            patch(
+                                "mingtu_ai.cli.run_doctor",
+                                partial(
+                                    run_doctor,
+                                    runner=lambda *_args: _result(1),
+                                    which=lambda _name: None,
+                                    port_probe=lambda _host, _port: 0,
+                                ),
+                            ),
+                        ):
+                            code = main(
+                                ["--doctor", *(["--json"] if as_json else [])],
+                                environ={"HOME": str(home)},
+                                stdout=output,
+                            )
+                    finally:
+                        pictures.chmod(0o700)
+
+                    self.assertEqual(code, 1)
+                    self.assertFalse((pictures / "Screenshots").exists())
+                    if as_json:
+                        checks = json.loads(output.getvalue())["checks"]
+                        watch = next(c for c in checks if c["name"].startswith("監控目錄"))
+                        self.assertEqual(watch["status"], CheckStatus.FAIL.value)
+                        self.assertEqual(checks[-1]["name"], "ffmpeg")
+                    else:
+                        self.assertIn("[FAIL] 監控目錄", output.getvalue())
+                        self.assertIn("ffmpeg", output.getvalue())
 
     def _doctor_kwargs(self, home: Path, argv: list[str]) -> dict:
         with (

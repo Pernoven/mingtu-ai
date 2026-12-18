@@ -177,8 +177,9 @@ def macos_screenshot_directory(environ: os._Environ[str] | dict[str, str]) -> Pa
     home = home_directory(environ)
     configured = macos_screencapture_location(home)
     # Watching the whole home folder would include the history database, so
-    # a location set to home itself falls back to the dedicated folder.
-    if configured is not None and configured != home and configured.is_dir():
+    # a location set to home itself falls back to the dedicated folder. So does
+    # one that cannot be reached: os.path.isdir, unlike Path.is_dir, never raises.
+    if configured is not None and configured != home and os.path.isdir(configured):
         return configured
     return macos_default_screenshot_directory(home)
 
