@@ -38,6 +38,30 @@ class FakeSystem:
 
 
 class DiagnosticsTests(unittest.TestCase):
+    def test_inaccessible_llama_server_reports_fail_and_continues(self) -> None:
+        system = FakeSystem()
+        binary = Path("locked") / "llama-server"
+        real_is_file = Path.is_file
+
+        def is_file(path, *args, **kwargs):
+            if path.name == binary.name:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real_is_file(path, *args, **kwargs)
+
+        with patch.object(Path, "is_file", is_file):
+            report = run_doctor(
+                llama_server_path=binary,
+                runner=system.run,
+                which=system.which,
+                environ={},
+                port_probe=lambda host, port: errno.ECONNREFUSED,
+            )
+
+        checks = {check.name: check for check in report.checks}
+        self.assertEqual(checks["llama-server"].status, CheckStatus.FAIL)
+        self.assertIn("無法檢查可執行檔", checks["llama-server"].summary)
+        self.assertIn("ffmpeg", checks)
+
     @patch("mingtu_ai.diagnostics.doctor.sys.platform", "linux")
     def test_complete_healthy_report(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

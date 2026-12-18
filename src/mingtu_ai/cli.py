@@ -60,12 +60,20 @@ def _ensure_macos_default_screenshot_directory(
     ``--doctor``, ``--once`` and ``--batch`` never create directories.
     """
 
+    for directory in _macos_default_watch_directories(watches, environ):
+        directory.mkdir(parents=True, exist_ok=True)
+
+
+def _macos_default_watch_directories(
+    watches: Sequence[Path],
+    environ: dict[str, str] | os._Environ[str],
+) -> list[Path]:
+    """Return the watch folders that are the dedicated macOS default folder."""
+
     if sys.platform != "darwin":
-        return
+        return []
     default = macos_default_screenshot_directory(home_directory(environ)).absolute()
-    for directory in watches:
-        if directory == default:
-            directory.mkdir(parents=True, exist_ok=True)
+    return [directory for directory in watches if directory == default]
 
 
 def _default_history_path(environ: dict[str, str] | os._Environ[str]) -> Path:
@@ -419,13 +427,15 @@ def main(
 
     if args.doctor:
         llama = _config_from_args(args, environ).llama
+        doctor_watches = _watch_directories(args, environ)
         report = run_doctor(
             model_path=llama.model_path,
             mmproj_path=llama.mmproj_path,
             llama_server_path=llama.binary,
             mmproj_offload=llama.mmproj_offload,
             n_gpu_layers=llama.n_gpu_layers,
-            watch_directories=_watch_directories(args, environ),
+            watch_directories=doctor_watches,
+            created_on_start=_macos_default_watch_directories(doctor_watches, environ),
             host="127.0.0.1",
             port=3001,
             environ=environ,

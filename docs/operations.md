@@ -14,7 +14,7 @@ cd /path/to/命圖AI
 - 模型路徑、一般檔案、讀取權限與 `GGUF` file header；若指定 `--mmproj`，projector 也必須是可讀的一般檔案且具有 `GGUF` 檔頭。
 - KDE / Freedesktop notification service 與 `actions` capability。
 - 是否可綁定 `127.0.0.1:3001`。
-- 每個監控目錄的實際空檔建立 / 刪除權限。
+- 每個監控目錄的實際空檔建立 / 刪除權限。macOS 專用的預設資料夾 `~/Pictures/Screenshots` 若尚未建立，只要上層資料夾可寫入就報 `WARN`（使用此預設路徑啟動監控時會自動建立；沙盒或隱私權限仍可能讓建立失敗），doctor 本身不建立。首次使用終端模式須先執行 `--setup` 選擇已存在的資料夾，或以 `--watch` 指定資料夾。上層資料夾無法進入或寫入時報 `FAIL`，其餘檢查照常完成。
 - `ffmpeg -version`。
 
 `WARN` 表示無法確定或可降級，例如 sandbox 拒絕 GPU、socket 或 D-Bus probe。`FAIL` 表示必要條件未通過。Doctor 不會終止 port 占用者、安裝套件或下載模型。

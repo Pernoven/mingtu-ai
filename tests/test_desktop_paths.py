@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -190,6 +191,24 @@ class MacOSScreenshotFolderTests(unittest.TestCase):
                         macos_screenshot_directory({"HOME": str(home)}),
                         home / "Pictures" / "Screenshots",
                     )
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs POSIX permissions as non-root")
+    def test_unreachable_location_falls_back_to_dedicated_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            blocked = home / "blocked"
+            blocked.mkdir()
+            blocked.chmod(0o600)
+            try:
+                with patch(
+                    "mingtu_ai.desktop_paths.macos_screencapture_location",
+                    return_value=blocked / "shots",
+                ):
+                    result = macos_screenshot_directory({"HOME": str(home)})
+            finally:
+                blocked.chmod(0o700)
+
+            self.assertEqual(result, home / "Pictures" / "Screenshots")
 
     def test_location_set_to_home_falls_back_to_dedicated_folder(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

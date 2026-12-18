@@ -173,7 +173,15 @@ def check_llama_server(
             "PATH 中找不到 llama-server，請使用 --llama-server 或 MINGTU_AI_LLAMA_SERVER 指定路徑",
         )
     executable = os.fspath(executable_path)
-    if not executable_path.is_file() or (os.name == "posix" and not os.access(executable_path, os.X_OK)):
+    try:
+        usable = executable_path.is_file() and (os.name != "posix" or os.access(executable_path, os.X_OK))
+    except OSError as exc:
+        return CheckResult(
+            "llama-server",
+            CheckStatus.FAIL,
+            f"無法檢查可執行檔 {executable_path}：{exc}",
+        )
+    if not usable:
         return CheckResult(
             "llama-server",
             CheckStatus.FAIL,
@@ -421,13 +429,30 @@ def check_port(*, host: str, port: int, probe: PortProbe) -> CheckResult:
     )
 
 
-def check_watch_directory(path: Path | str) -> CheckResult:
+def check_watch_directory(path: Path | str, *, created_on_start: bool = False) -> CheckResult:
+    """Check one watch folder.
+
+    ``created_on_start`` marks the dedicated default folder that a watch mode
+    creates right before watching. While it is missing, doctor reports WARN
+    instead of FAIL, as long as its nearest existing parent lets it be created.
+    Doctor itself never creates it. The parent check uses ``os.access``, which
+    cannot see sandbox or privacy (TCC) denials, so creation can still fail at
+    start; that is why the result is WARN and not PASS.
+    """
+
     directory = Path(path).expanduser()
     name = f"監控目錄 {directory}"
-    if not directory.exists():
-        return CheckResult(name, CheckStatus.FAIL, "目錄不存在")
-    if not directory.is_dir():
-        return CheckResult(name, CheckStatus.FAIL, "路徑不是目錄")
+    try:
+        if not directory.exists() and not directory.is_symlink():
+            if created_on_start:
+                return _check_creatable_directory(name, directory)
+            return CheckResult(name, CheckStatus.FAIL, "目錄不存在")
+        if not directory.is_dir():
+            return CheckResult(name, CheckStatus.FAIL, "路徑不是目錄")
+    except OSError as exc:
+        # For example, a parent folder that cannot be entered. Report it here so
+        # the remaining checks still run.
+        return CheckResult(name, CheckStatus.FAIL, f"無法檢查目錄：{exc}")
     if not os.access(directory, os.R_OK | os.X_OK):
         return CheckResult(name, CheckStatus.FAIL, "目錄無法讀取或進入")
     try:
@@ -438,6 +463,20 @@ def check_watch_directory(path: Path | str) -> CheckResult:
     except OSError as exc:
         return CheckResult(name, CheckStatus.FAIL, f"無法建立檔案：{exc}")
     return CheckResult(name, CheckStatus.PASS, "可讀、可進入且實際寫入測試成功")
+
+
+def _check_creatable_directory(name: str, directory: Path) -> CheckResult:
+    parent = directory.parent
+    while not parent.exists() and not parent.is_symlink() and parent != parent.parent:
+        parent = parent.parent
+    if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+        return CheckResult(name, CheckStatus.FAIL, f"目錄不存在，且無法在 {parent} 建立")
+    return CheckResult(
+        name,
+        CheckStatus.WARN,
+        "目錄尚未建立；使用此預設路徑啟動監控時會自動建立。"
+        "首次使用終端模式請先執行 --setup 選擇已存在的資料夾，或以 --watch 指定資料夾",
+    )
 
 
 def check_ffmpeg(*, runner: CommandRunner, which: Which) -> CheckResult:
@@ -538,6 +577,7 @@ def run_doctor(
     mmproj_offload: bool | Literal["auto"] = "auto",
     n_gpu_layers: int | Literal["auto", "all"] = "auto",
     watch_directories: Sequence[Path | str] = (),
+    created_on_start: Sequence[Path | str] = (),
     host: str = "127.0.0.1",
     port: int = 3001,
     runner: CommandRunner = _run_command,
@@ -566,6 +606,10 @@ def run_doctor(
     if sys.platform == "darwin":
         metal = check_macos_metal_gpu(runner=runner)
         checks.append(CheckResult("系統 Metal", metal.status, metal.summary, metal.details))
-    checks.extend(check_watch_directory(path) for path in watch_directories)
+    creatable = {Path(path).expanduser() for path in created_on_start}
+    checks.extend(
+        check_watch_directory(path, created_on_start=Path(path).expanduser() in creatable)
+        for path in watch_directories
+    )
     checks.append(check_ffmpeg(runner=runner, which=find_tool))
     return DoctorReport(tuple(checks))
