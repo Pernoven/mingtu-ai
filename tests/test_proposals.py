@@ -182,6 +182,13 @@ class ProposalTests(unittest.TestCase):
             self.coordinator.ignore(first)
             self.assertIsNotNone(self.analyze())
 
+    def test_user_may_still_type_a_non_english_name(self):
+        proposal = self.analyze()
+        event = self.coordinator.accept_proposal(
+            proposal.history_event_id, edited_stem="租屋契約書",
+        )
+        self.assertEqual(event.target_path.name, "租屋契約書.txt")
+
     def test_unchanged_edit_is_recorded_as_ignored_and_consumed(self):
         proposal = self.analyze()
         self.assertIsNone(self.coordinator.accept_proposal(

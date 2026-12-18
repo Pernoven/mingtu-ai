@@ -274,10 +274,37 @@ class MacOSRenameTests(unittest.TestCase):
 class SuggestionContractTests(unittest.TestCase):
     def test_valid_json_is_accepted(self) -> None:
         suggestion = NamingSuggestion.model_validate_json(
-            '{"suggested_stem":"PyTorch_CUDA_記憶體不足","detected_language":"zh-Hant",'
+            '{"suggested_stem":"PyTorch_CUDA_OutOfMemory","detected_language":"zh-Hant",'
             '"category":"software_error","keywords":["PyTorch","CUDA"],"confidence":0.92}'
         )
         self.assertEqual(suggestion.category, "software_error")
+
+    def test_model_names_must_be_english(self) -> None:
+        fields = {
+            "detected_language": "zh-Hant",
+            "category": "document",
+            "keywords": ["租約"],
+            "confidence": 0.9,
+        }
+        for stem in ("Rental_Contract_2027", "C++_Notes", "Python3.13_Setup", "2027 Plan", "A", "A" * 120):
+            with self.subTest(stem):
+                self.assertEqual(NamingSuggestion(suggested_stem=stem, **fields).suggested_stem, stem)
+        for stem in ("租屋契約書", "Rental_契约", "Café_Menu", "京都_Trip", "_Draft", "Plan\n", "Plan ", "A" * 121):
+            with self.subTest(stem), self.assertRaises(ValidationError):
+                NamingSuggestion(suggested_stem=stem, **fields)
+
+        # llama-server enforces the same rule while the model is generating.
+        schema = NamingSuggestion.model_json_schema()
+        self.assertIn("pattern", schema["properties"]["suggested_stem"])
+        # The model must copy the original words before it translates them.
+        order = list(schema["properties"])
+        self.assertLess(order.index("keywords"), order.index("suggested_stem"))
+
+    def test_prompt_asks_for_english_names(self) -> None:
+        item = AnalysisInput(source_path=Path("notes.txt"), mime_type="text/plain", kind="text", text="租屋契約書")
+        prompt = build_naming_prompt(item)
+        self.assertIn("in English only", prompt)
+        self.assertNotIn("in the content's language", prompt)
 
     def test_extra_or_coerced_fields_are_rejected(self) -> None:
         with self.assertRaises(ValidationError):

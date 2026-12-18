@@ -82,7 +82,7 @@ env PYTHONPATH=src python -m mingtu_ai --once "$demo_dir/watch/notes.txt" \
     --watch "$demo_dir/watch" --history-db "$demo_dir/history.sqlite3" --json
 ```
 
-Bash 用 `demo_dir=$(mktemp -d)` 建立變數，並用 `export MINGTU_AI_MODEL="/path/to/model.gguf"` 設定模型。成功時會印出含有 `suggested_filename` 的 JSON，例如 `Python_專題會議紀錄.txt`，實際名稱由模型決定。建議會寫入 SQLite，原檔依然叫 `notes.txt`。
+Bash 用 `demo_dir=$(mktemp -d)` 建立變數，並用 `export MINGTU_AI_MODEL="/path/to/model.gguf"` 設定模型。成功時會印出含有 `suggested_filename` 的 JSON，例如 `Python_Project_Meeting_Notes.txt`，AI 建議的檔名只用英文，實際名稱由模型決定。建議會寫入 SQLite，原檔依然叫 `notes.txt`。
 
 CLI 依序從 `--llama-server`、`MINGTU_AI_LLAMA_SERVER`、已存設定、`PATH` 尋找伺服器。
 

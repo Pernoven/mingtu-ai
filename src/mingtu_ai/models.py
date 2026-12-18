@@ -57,7 +57,8 @@ class NamingSuggestion(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    suggested_stem: str = Field(min_length=1, max_length=120)
+    # Field order matters: the model writes keywords in the original language
+    # before it translates them. Naming first made it invent places and names.
     detected_language: str = Field(
         min_length=2,
         max_length=35,
@@ -65,6 +66,14 @@ class NamingSuggestion(BaseModel):
     )
     category: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9_]+$")
     keywords: list[str] = Field(min_length=1, max_length=12)
+    # The server turns this pattern into a grammar, so the model cannot write
+    # non-English characters. The length is in the pattern as well because the
+    # grammar may not apply maxLength to it. User-edited names are unrestricted.
+    suggested_stem: str = Field(
+        min_length=1,
+        max_length=120,
+        pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9 _+#.-]{0,118}[A-Za-z0-9_+#.-])?$",
+    )
     confidence: float = Field(ge=0.0, le=1.0)
 
     @field_validator("suggested_stem")

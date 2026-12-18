@@ -33,14 +33,19 @@ Rules:
    - NEVER return generic placeholder terms like "螢幕截圖", "截圖", "Screenshot", "Selection", "Capture", "Image", "Picture" as the stem.
 
 3. LANGUAGE & FORMATTING:
-   - Write a concise 10 to 30 character stem in the content's language (or Traditional Chinese/English for global brands/products).
-   - Preserve technical terms, brand names, model numbers, and verbatim titles.
+   - Write a concise 10 to 40 character stem in English only, whatever language the content uses.
+   - First fill keywords with the title, names, and places copied exactly as written in the file, in the original language. Then translate only those words into suggested_stem.
+   - Translate titles and topics into English. Romanize names of people and places that have no common English name.
+   - Translate only what the file states. Do not guess. Leave out any detail that you cannot translate with certainty.
+   - Keep the document type exact: a rental contract is not a sales contract.
+   - Use only A-Z, a-z, 0-9, "_", "-", "+", "#" and ".".
+   - Preserve technical terms, brand names, and model numbers.
    - Produce a stem only: never add a file extension or path.
    - Use underscores between semantic parts and no unsafe punctuation.
 
 4. ORIGINAL FILENAME & EVIDENCE:
    - If the original filename is a generic screenshot default name (e.g. "螢幕截圖_*"), ignore the original filename completely.
-   - For non-image files with insufficient evidence, keep the original stem and lower confidence.
+   - For non-image files with insufficient evidence, keep the original stem, romanized if it is not English, and lower confidence.
 """
 
 

@@ -106,7 +106,7 @@ class FakeProvider:
     def analyze(self, item: AnalysisInput) -> NamingSuggestion:
         self.calls.append(item.source_path.name)
         return NamingSuggestion(
-            suggested_stem=f"CUDA_錯誤_{item.source_path.stem}",
+            suggested_stem=f"CUDA_Error_{item.source_path.stem}",
             detected_language="zh-Hant",
             category="software_error",
             keywords=["CUDA"],
@@ -367,7 +367,7 @@ class RunnerTests(unittest.TestCase):
                             "id": "one",
                             "file": "one.txt",
                             "expected_terms": ["CUDA"],
-                            "expected_stem_tokens": ["錯誤"],
+                            "expected_stem_tokens": ["Error"],
                             "expected_language": "zh-Hant",
                             "expected_adapter_kind": "text",
                             "manual_scores": {"stem_quality": 4},
@@ -415,7 +415,7 @@ class RunnerTests(unittest.TestCase):
             self.assertNotIn(secret, json_text)
             self.assertNotIn(secret, markdown_text)
             self.assertNotIn("data:image", json_text)
-            self.assertIn("CUDA_錯誤_one", markdown_text)
+            self.assertIn("CUDA_Error_one", markdown_text)
             self.assertIn("stem_quality", markdown_text)
             self.assertIn("human review complete", markdown_text)
             self.assertIn("Reproducibility fingerprints", markdown_text)
