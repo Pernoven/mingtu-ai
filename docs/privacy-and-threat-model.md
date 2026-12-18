@@ -38,7 +38,7 @@
 ## 已有緩解
 
 - adapter 以 `O_NOFOLLOW` 開啟 pathname，再用 `fstat` 要求 regular file；MIME、文字、Office、ZIP/TAR 與 metadata 都由同一個已綁定 descriptor 讀取，不在 `lstat` 後重新 follow pathname。
-- PDF / 影音 external parser 透過只在 child 繼承的 descriptor 與 `/proc/self/fd/N` 讀取同一 inode；provider 也從 adapter 繼承的 image descriptor 進行有上限的讀取。
+- PDF / 影音 external parser 透過只在 child 繼承的 descriptor 與 `/proc/self/fd/N`（macOS 為 `/dev/fd/N`）讀取同一 inode；macOS 的 PDFKit script 同樣只讀繼承的 descriptor；provider 也從 adapter 繼承的 image descriptor 進行有上限的讀取。
 - 穩定檢查需要連續 filesystem snapshot 不變才交給 adapter。
 - 文字、XML、archive 成員數、member size、壓縮比與 model request 都有上限；external command 有 wall-clock timeout，擷取的 stdout / stderr 在子行程產生期間同步排空並強制 byte limit。超限或逾時時只終止與回收本次建立的 `Popen` child。
 - Office XML 拒絕 DTD / entity declaration。

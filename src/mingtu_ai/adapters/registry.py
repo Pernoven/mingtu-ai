@@ -12,11 +12,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import zipfile
 import xml.etree.ElementTree as ET
 
+from .macos_pdf import OSASCRIPT, PDFKIT_SCRIPT
 from .models import AdaptedFile, AdapterError, AdapterKind, AdapterLimits, FileChangedError
 from .secure_input import (
     BoundedReadProxy,
@@ -249,6 +251,7 @@ class FileAdapterRegistry:
         images: list[Path] = []
         inherited_path = opened.proc_path()
 
+        use_pdfkit = sys.platform == "darwin"
         pdftotext = shutil.which("pdftotext")
         if pdftotext:
             try:
@@ -280,7 +283,7 @@ class FileAdapterRegistry:
                     warnings.append(
                         f"pdftotext exited with {completed.returncode}: {detail[:240]}"
                     )
-        else:
+        elif not use_pdfkit:
             warnings.append("pdftotext is unavailable")
 
         pdftoppm = shutil.which("pdftoppm")
@@ -289,7 +292,7 @@ class FileAdapterRegistry:
             error = self._run(
                 [
                     pdftoppm, "-f", "1", "-l", "1", "-singlefile",
-                    "-scale-to", "1600", "-png", inherited_path, os.fspath(prefix),
+                    "-scale-to", "1600", "-png", opened.proc_path(), os.fspath(prefix),
                 ],
                 pass_fds=(opened.fd,),
             )
@@ -298,8 +301,24 @@ class FileAdapterRegistry:
                 images.append(rendered)
             else:
                 warnings.append(error or "pdftoppm produced no representative page")
-        else:
+        elif not use_pdfkit:
             warnings.append("pdftoppm is unavailable")
+
+        if use_pdfkit and not (pdftotext and pdftoppm):
+            native_text, truncated, page, error = self._read_pdf_with_pdfkit(
+                opened, temp_directory
+            )
+            # With text present the warning is only about the page image, which
+            # does not matter when pdftoppm is responsible for that image.
+            if error and not (pdftoppm and native_text is not None):
+                warnings.append(error)
+            if not pdftotext:
+                text = native_text
+                if truncated:
+                    metadata["content_truncated"] = True
+                    warnings.append("PDF text preview was truncated")
+            if page is not None and not pdftoppm:
+                images.append(page)
 
         return AdaptedFile(
             source_path=source,
@@ -312,6 +331,43 @@ class FileAdapterRegistry:
             source_identity=opened.identity,
             image_file_descriptors=tuple(None for _item in images),
         )
+
+    def _read_pdf_with_pdfkit(
+        self,
+        opened: OpenedRegularFile,
+        temp_directory: Path,
+    ) -> tuple[str | None, bool, Path | None, str | None]:
+        """Return text, whether it was cut, the first page, and any warning."""
+
+        if opened.identity[2] > self.limits.max_pdfkit_bytes:
+            return None, False, None, "PDF exceeds the PDFKit size limit"
+        page = temp_directory / "representative-page.jpg"
+        command = [
+            OSASCRIPT, "-l", "JavaScript", "-e", PDFKIT_SCRIPT,
+            str(opened.fd), os.fspath(page),
+            str(self.limits.max_pdf_pages), str(self.limits.max_text_chars),
+        ]
+        try:
+            # Rewinds the shared descriptor that the script reads by number.
+            opened.proc_path()
+            completed = self._capture(
+                command,
+                stdout_limit=self.limits.max_input_bytes,
+                pass_fds=(opened.fd,),
+            )
+            if completed.returncode != 0:
+                detail = _decode_bytes(completed.stderr).strip()
+                return None, False, None, f"PDFKit exited with {completed.returncode}: {detail[:240]}"
+            result = json.loads(completed.stdout)
+        except (OSError, BoundedProcessError, ValueError) as error:
+            return None, False, None, f"PDFKit failed: {_safe_error(error)}"
+        if "error" in result:
+            return None, False, None, result["error"]
+        # Cutting a JavaScript string can leave half of a surrogate pair.
+        text = result["text"].encode("utf-8", "ignore").decode("utf-8")
+        rendered = result["rendered"] and page.is_file()
+        warning = None if rendered else "PDFKit produced no representative page"
+        return text, result["truncated"], page if rendered else None, warning
 
     def _adapt_office(self, opened: OpenedRegularFile, mime_type: str) -> AdaptedFile:
         source = opened.path

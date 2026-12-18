@@ -18,6 +18,7 @@ from mingtu_ai.adapters import (
     adapt_file,
     detect_mime_type,
 )
+from mingtu_ai.adapters.secure_input import open_regular_file
 from mingtu_ai.adapters.secure_input import read_bounded as real_read_bounded
 from mingtu_ai.adapters.subprocesses import (
     BoundedProcessResult,
@@ -27,8 +28,45 @@ from mingtu_ai.adapters.subprocesses import (
 )
 
 
+FD_PREFIX = {"linux": "/proc/self/fd", "darwin": "/dev/fd"}.get(sys.platform)
+
+
+def _one_page_pdf(*, page: bytes = b"", trailer: bytes = b"") -> bytes:
+    """Build a small PDF page with black text and no background."""
+
+    text = b"BT /F1 28 Tf 72 700 Td (Rental Agreement 2027) Tj ET"
+    objects = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F1 5 0 R>>>>%s>>" % page,
+        b"<</Length %d>>stream\n%s\nendstream" % (len(text), text),
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ]
+    body = b"%PDF-1.4\n"
+    offsets = []
+    for number, content in enumerate(objects, 1):
+        offsets.append(len(body))
+        body += b"%d 0 obj%sendobj\n" % (number, content)
+    table = b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return body + (
+        b"xref\n0 6\n0000000000 65535 f \n%strailer<</Size 6/Root 1 0 R%s>>\n"
+        b"startxref\n%d\n%%%%EOF\n" % (table, trailer, len(body))
+    )
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int]:
+    """Read width and height from the baseline JPEG frame header."""
+
+    position = 2
+    while data[position + 1] != 0xC0:
+        position += 2 + int.from_bytes(data[position + 2 : position + 4])
+    height, width = data[position + 5 : position + 7], data[position + 7 : position + 9]
+    return int.from_bytes(width), int.from_bytes(height)
+
+
 class BoundedSubprocessTests(unittest.TestCase):
-    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc/self/fd")
+    @unittest.skipUnless(FD_PREFIX, "requires /proc/self/fd or /dev/fd")
     def test_child_reads_inherited_descriptor_after_path_swap(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -46,7 +84,7 @@ class BoundedSubprocessTests(unittest.TestCase):
                         sys.executable,
                         "-c",
                         "import pathlib,sys; sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
-                        f"/proc/self/fd/{descriptor.fileno()}",
+                        f"{FD_PREFIX}/{descriptor.fileno()}",
                     ],
                     timeout=2,
                     stdout_limit=64,
@@ -229,7 +267,7 @@ class AdapterTests(unittest.TestCase):
                 self.assertIn("folder/report.txt", adapted.text or "")
             self.assertFalse((root / "folder").exists())
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc/self/fd")
+    @unittest.skipUnless(FD_PREFIX, "requires /proc/self/fd or /dev/fd")
     def test_pdf_derived_page_is_deleted_after_context(self) -> None:
         with TemporaryDirectory() as directory:
             pdf = Path(directory) / "sample.pdf"
@@ -244,7 +282,7 @@ class AdapterTests(unittest.TestCase):
             ):
                 self.assertEqual(Path(command[0]).name, "pdftotext")
                 self.assertEqual(command[-1], "-")
-                self.assertEqual(command[-2], f"/proc/self/fd/{pass_fds[0]}")
+                self.assertEqual(command[-2], f"{FD_PREFIX}/{pass_fds[0]}")
                 self.assertEqual(stdout_limit, registry.limits.max_input_bytes)
                 return BoundedProcessResult(0, b"First page", b"")
 
@@ -270,7 +308,7 @@ class AdapterTests(unittest.TestCase):
                     self.assertTrue(derived.exists())
                 self.assertFalse(derived.exists())
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc/self/fd")
+    @unittest.skipUnless(FD_PREFIX, "requires /proc/self/fd or /dev/fd")
     def test_video_probe_and_representative_frame(self) -> None:
         with TemporaryDirectory() as directory:
             video = Path(directory) / "clip.mp4"
@@ -304,7 +342,7 @@ class AdapterTests(unittest.TestCase):
                     frame = adapted.image_paths[0]
                 self.assertFalse(frame.exists())
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc/self/fd")
+    @unittest.skipUnless(FD_PREFIX, "requires /proc/self/fd or /dev/fd")
     def test_pdf_and_ffprobe_report_generation_time_output_limits(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -340,6 +378,7 @@ class AdapterTests(unittest.TestCase):
             pdf.write_bytes(b"%PDF-1.4\n")
             registry = FileAdapterRegistry()
             with (
+                patch("mingtu_ai.adapters.secure_input.sys.platform", "win32"),
                 patch("mingtu_ai.adapters.registry.shutil.which", return_value="/fake/reader"),
                 patch.object(registry, "_capture") as capture,
                 self.assertRaisesRegex(AdapterError, "/proc/self/fd"),
@@ -347,6 +386,101 @@ class AdapterTests(unittest.TestCase):
                 with registry.open(pdf):
                     self.fail("unsupported external reader opened the input")
             capture.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS descriptor semantics")
+    def test_each_child_reads_the_whole_file_from_the_start(self) -> None:
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "clip.mp4"
+            source.write_bytes(b"0123456789")
+            with open_regular_file(source) as opened:
+                for _attempt in range(2):
+                    result = run_bounded_process(
+                        ["/bin/cat", opened.proc_path()],
+                        timeout=5,
+                        stdout_limit=64,
+                        stderr_limit=64,
+                        pass_fds=(opened.fd,),
+                    )
+                    self.assertEqual(result.stdout, b"0123456789")
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS PDFKit")
+    def test_macos_reads_pdf_text_and_page_without_poppler(self) -> None:
+        with TemporaryDirectory() as directory:
+            pdf = Path(directory) / "sample.pdf"
+            for rotation, landscape in ((0, False), (90, True), (180, False), (270, True)):
+                with self.subTest(rotation=rotation):
+                    pdf.write_bytes(_one_page_pdf(page=b"/Rotate %d" % rotation))
+                    with (
+                        patch("mingtu_ai.adapters.registry.shutil.which", return_value=None),
+                        adapt_file(pdf) as adapted,
+                    ):
+                        self.assertEqual(adapted.kind, AdapterKind.PDF)
+                        self.assertEqual((adapted.text or "").strip(), "Rental Agreement 2027")
+                        self.assertEqual(adapted.warnings, ())
+                        page, = adapted.image_paths
+                        width, height = _jpeg_size(page.read_bytes())
+                        self.assertEqual(max(width, height), 1600)
+                        self.assertEqual(width > height, landscape)
+                    self.assertFalse(page.exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS PDFKit")
+    def test_macos_unusable_pdf_keeps_metadata_and_warns(self) -> None:
+        # The password hashes match no password, so macOS treats it as locked.
+        locked = (
+            b"/Encrypt<</Filter/Standard/V 1/R 2/P -4/O<%s>/U<%s>>>/ID[<00><00>]"
+            % (b"11" * 32, b"22" * 32)
+        )
+        cases = {
+            "password-protected": _one_page_pdf(trailer=locked),
+            "unreadable": b"8BPS not a PDF",
+            "size limit": _one_page_pdf() + b" " * 4096,
+        }
+        registry = FileAdapterRegistry(AdapterLimits(max_pdfkit_bytes=4096))
+        for expected, content in cases.items():
+            with self.subTest(expected), TemporaryDirectory() as directory:
+                pdf = Path(directory) / "sample.pdf"
+                pdf.write_bytes(content)
+                with (
+                    patch("mingtu_ai.adapters.registry.shutil.which", return_value=None),
+                    registry.open(pdf) as adapted,
+                ):
+                    self.assertEqual(adapted.image_paths, ())
+                    self.assertIsNone(adapted.text)
+                    self.assertIn(expected, " ".join(adapted.warnings))
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS PDFKit")
+    def test_macos_pdfkit_fills_in_only_the_missing_tool(self) -> None:
+        def fake_pdftoppm(command: list[str], *, pass_fds: tuple[int, ...] = ()) -> None:
+            Path(command[-1] + ".png").write_bytes(b"png")
+
+        with TemporaryDirectory() as directory:
+            pdf = Path(directory) / "sample.pdf"
+            pdf.write_bytes(_one_page_pdf())
+            registry = FileAdapterRegistry()
+            with (
+                patch(
+                    "mingtu_ai.adapters.registry.shutil.which",
+                    side_effect=lambda tool: tool if tool == "pdftoppm" else None,
+                ),
+                patch.object(registry, "_run", side_effect=fake_pdftoppm),
+                registry.open(pdf) as adapted,
+            ):
+                self.assertEqual([page.suffix for page in adapted.image_paths], [".png"])
+                self.assertEqual((adapted.text or "").strip(), "Rental Agreement 2027")
+                self.assertEqual(adapted.warnings, ())
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS PDFKit")
+    def test_macos_pdf_text_is_bounded(self) -> None:
+        with TemporaryDirectory() as directory:
+            pdf = Path(directory) / "sample.pdf"
+            pdf.write_bytes(_one_page_pdf())
+            registry = FileAdapterRegistry(AdapterLimits(max_text_chars=6))
+            with (
+                patch("mingtu_ai.adapters.registry.shutil.which", return_value=None),
+                registry.open(pdf) as adapted,
+            ):
+                self.assertEqual(adapted.text, "Rental")
+                self.assertTrue(adapted.metadata["content_truncated"])
 
     def test_image_and_unknown_metadata_fallback(self) -> None:
         with TemporaryDirectory() as directory:
