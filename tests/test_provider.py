@@ -27,7 +27,7 @@ from mingtu_ai.adapters.secure_input import read_bounded as real_read_bounded
 
 
 VALID_CONTENT = {
-    "suggested_stem": "PyTorch_CUDA_記憶體不足",
+    "suggested_stem": "PyTorch_CUDA_OutOfMemory",
     "detected_language": "zh-Hant",
     "category": "software_error",
     "keywords": ["PyTorch", "CUDA", "out of memory"],

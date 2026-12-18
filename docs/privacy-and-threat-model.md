@@ -55,7 +55,7 @@
 - `127.0.0.1:3001` 沒有應用層認證。同 user / host 的惡意行程在 model 存活時可能發請求。
 - 由命圖 AI 新建的 SQLite history 目錄會設為 `0700`，database / WAL / SHM 會收緊為 `0600`。若使用者指定既有目錄，程式不會擅自修改該目錄權限。這可防止其他 UID 直接讀取 history 檔，但無法隔離同 UID 的惡意行程。
 - 權重本身可能不受信任；應從官方來源取得並核對檔案、授權與來源。
-- 建議檔名會出現在 Plasma 通知及 SQLite。這些文字可能間接暴露原內容。
+- 建議檔名會出現在 Plasma 通知及 SQLite；`keywords` 會照抄原文中的標題、人名與地名，也存入 SQLite。這些文字可能暴露原內容。
 - `TemporaryDirectory` 可處理正常與 Python exception cleanup，但 `SIGKILL`、kernel crash 或斷電可留下 OS temp 檔。
 - 監控只處理指定目錄的一層，不遞迴子目錄。
 - `O_NOFOLLOW` 只阻擋最後一層 symlink；若同 UID 惡意行程可重寫父目錄、修改已開啟 inode 並回復 timestamp，或干預 private temp 目錄，不能僅靠 descriptor identity 完全隔離。目前會在 adapter/provider 讀取前後核對 inode、size 與 mtime，並在 coordinator 再檢查 pathname identity；強化的同 UID 隔離需另加 sandbox / namespace。

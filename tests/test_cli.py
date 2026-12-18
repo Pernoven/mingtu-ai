@@ -65,7 +65,7 @@ class RecordingNotificationBackend:
 class StaticProvider:
     def analyze(self, _request):
         return NamingSuggestion(
-            suggested_stem="CUDA_錯誤",
+            suggested_stem="CUDA_Error",
             detected_language="zh-Hant",
             category="software_error",
             keywords=["CUDA"],
@@ -87,7 +87,7 @@ class CliTests(unittest.TestCase):
 
     def test_once_outputs_validated_suggestion_json(self) -> None:
         suggestion = NamingSuggestion(
-            suggested_stem="CUDA_錯誤",
+            suggested_stem="CUDA_Error",
             detected_language="zh-Hant",
             category="software_error",
             keywords=["CUDA"],
@@ -95,7 +95,7 @@ class CliTests(unittest.TestCase):
         )
         FakeCoordinator.proposal = SuggestionProposal(
             Path("/tmp/input.png"),
-            "CUDA_錯誤.png",
+            "CUDA_Error.png",
             suggestion,
             7,
         )
@@ -106,7 +106,7 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         payload = json.loads(output.getvalue())
-        self.assertEqual(payload["suggested_filename"], "CUDA_錯誤.png")
+        self.assertEqual(payload["suggested_filename"], "CUDA_Error.png")
         self.assertEqual(payload["history_event_id"], 7)
         self.assertTrue(FakeCoordinator.closed)
         self.assertEqual(error.getvalue(), "")
@@ -227,7 +227,7 @@ class CliTests(unittest.TestCase):
             watched = root / "watched"
             watched.mkdir()
             source = watched / "notes.txt"
-            target = watched / "CUDA_錯誤.txt"
+            target = watched / "CUDA_Error.txt"
             database = root / "history.sqlite3"
             model = root / "test.gguf"
             model.write_bytes(b"GGUF")
@@ -279,7 +279,7 @@ class CliTests(unittest.TestCase):
                 )
 
             self.assertEqual(code, 0)
-            self.assertIn("#1 'notes.txt' → 'CUDA_錯誤.txt'", output.getvalue())
+            self.assertIn("#1 'notes.txt' → 'CUDA_Error.txt'", output.getvalue())
             self.assertIn("#2 rename success", output.getvalue())
             self.assertIn("不認得指令", output.getvalue())
             self.assertEqual(output.getvalue().count("復原完成 'notes.txt'"), 1)
@@ -530,7 +530,7 @@ class CliTests(unittest.TestCase):
             root = Path(temporary)
             source = root / "Screenshot.txt"
             source.write_text("CUDA out of memory", encoding="utf-8")
-            occupied = root / "CUDA_錯誤.txt"
+            occupied = root / "CUDA_Error.txt"
             occupied.write_text("must remain", encoding="utf-8")
             store = HistoryStore(root / "history.sqlite3")
             backend = RecordingNotificationBackend()
@@ -544,13 +544,13 @@ class CliTests(unittest.TestCase):
                 provider_factory=lambda _runtime: StaticProvider(),
             ) as coordinator:
                 proposal = coordinator.analyze_once(source)
-                self.assertEqual(proposal.suggested_filename, "CUDA_錯誤_2.txt")
+                self.assertEqual(proposal.suggested_filename, "CUDA_Error_2.txt")
                 rename = coordinator.accept(proposal)
                 self.assertIsNotNone(rename)
                 assert rename is not None and rename.target_path is not None
                 self.assertFalse(source.exists())
                 self.assertTrue(rename.target_path.exists())
-                self.assertEqual(rename.target_path.name, "CUDA_錯誤_2.txt")
+                self.assertEqual(rename.target_path.name, "CUDA_Error_2.txt")
                 self.assertEqual(occupied.read_text(encoding="utf-8"), "must remain")
 
                 undo = coordinator.undo(rename.id)
@@ -696,7 +696,7 @@ class CliTests(unittest.TestCase):
 
             self.assertIsNone(result)
             self.assertEqual(source.read_text(encoding="utf-8"), "original")
-            self.assertFalse((root / "CUDA_錯誤.txt").exists())
+            self.assertFalse((root / "CUDA_Error.txt").exists())
             self.assertFalse(
                 any(event.event_type is EventType.RENAME for event in store.list_recent())
             )
@@ -739,7 +739,7 @@ class CliTests(unittest.TestCase):
                     result = coordinator.accept(proposal)
 
             self.assertIsNone(result)
-            target = root / "CUDA_錯誤.txt"
+            target = root / "CUDA_Error.txt"
             self.assertFalse(source.exists())
             self.assertEqual(target.read_text(encoding="utf-8"), "original")
             registered.assert_called_once_with(source, target)

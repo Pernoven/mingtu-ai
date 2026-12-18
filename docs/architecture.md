@@ -108,13 +108,15 @@ Provider 必須回傳符合 strict Pydantic schema 的 JSON：
 
 ```json
 {
-  "suggested_stem": "PyTorch_CUDA_記憶體不足錯誤",
   "detected_language": "zh-Hant",
   "category": "software_error",
   "keywords": ["PyTorch", "CUDA", "out of memory"],
+  "suggested_stem": "PyTorch_CUDA_OutOfMemory_Error",
   "confidence": 0.92
 }
 ```
+
+模型輸出的 `suggested_stem` 只能使用英文字母、數字、空白與 `_ + # . -`，存檔前清理時，空白、`.` 與 `-` 會再換成 `_`。這個限制寫在 schema 的 `pattern`，llama.cpp 會轉成 grammar，Pydantic 收到後再檢查一次。內容是其他語言時，模型依欄位順序先在 `keywords` 抄下原文，再翻譯或音譯成檔名；翻譯可能有誤，使用者確認前應核對；使用者自行編輯的檔名不受此限。
 
 自由文字、多餘欄位、型別強制或不安全 path 會被拒絕。程式保留原副檔名、清理 stem，並以 ledger-first 的 Linux `renameat2(RENAME_NOREPLACE)` 執行 no-clobber accept。每個 collision candidate 先寫入 `PENDING`，`EEXIST` 會標記該 candidate `FAILED` 後再試 `_2`、`_3` 等候選，不覆寫占用者。缺少 `renameat2` symbol、`ENOSYS` 或 `EINVAL` 時 fail closed；production accept 不再使用 hard-link / unlink。
 
