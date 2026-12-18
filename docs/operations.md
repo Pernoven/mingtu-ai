@@ -73,7 +73,7 @@ Office 文件的 ZIP 容器尚未可讀時，常駐程式會等下一次檔案�
 python scripts/verify_resident.py --model /path/to/model.gguf --mmproj /path/to/mmproj.gguf --output /tmp/mingtu-resident-result.json
 ```
 
-命名模型預設使用 llama.cpp 的 `--n-gpu-layers auto --fit on --parallel 1`，由引擎依可用記憶體配置單一工作槽。啟動模型時才查詢 NVIDIA 的空閒 VRAM；若不足以容納模型、projector 檔案大小加 1 GiB 餘裕，或無法可靠查詢，projector 會使用 CPU，避免在 GPU 很忙時因載入圖片編碼器而中止。這個檔案大小比較只是保守的啟發式，不能保證面對其他程式同時配置 VRAM 時永不 OOM；CPU 圖片處理也會較慢。Python 設定仍可明確指定 GPU 層數及 `mmproj_offload`。
+命名模型預設使用 llama.cpp 的 `--n-gpu-layers auto --fit on --parallel 1`，由引擎依可用記憶體配置單一工作槽。啟動模型時才查詢 NVIDIA 的空閒 VRAM；若不足以容納模型、projector 檔案大小加 1 GiB 餘裕，或無法可靠查詢，projector 會使用 CPU，避免在 GPU 很忙時因載入圖片編碼器而中止。這個檔案大小比較只是保守的啟發式，不能保證面對其他程式同時配置 VRAM 時永不 OOM；CPU 圖片處理也會較慢。Apple Silicon Mac 沒有 `nvidia-smi`，且 CPU 與 GPU 共用記憶體，因此改以實體記憶體總量估算：模型、projector 檔案大小加 1 GiB 不超過總量的一半時，projector 使用 Metal GPU，否則使用 CPU；這不是實際空閒量，也沒有另計 context 記憶體，目前只在 32 GB 的 M5 實測過。Intel Mac 與 Rosetta 下的 Python 維持使用 CPU。Python 設定仍可明確指定 GPU 層數及 `mmproj_offload`。
 
 參數依據：[llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)、[NVIDIA nvidia-smi](https://docs.nvidia.com/deploy/nvidia-smi/index.html)。
 

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import ipaddress
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import socket
@@ -275,11 +276,15 @@ class LlamaServerRuntime:
         llama.cpp fits the language model automatically, but its projector
         memory probe can itself abort on a busy GPU. Query once per model start,
         never from the resident's idle loop. Unsupported probes use CPU.
+        Apple Silicon has no nvidia-smi and shares one memory pool, so it is
+        decided from the installed memory instead.
         """
         if self.config.mmproj_offload != "auto":
             return self.config.mmproj_offload
         if self.config.n_gpu_layers == 0:
             return False
+        if sys.platform == "darwin":
+            return self._apple_silicon_fits_projector()
         binary = shutil.which("nvidia-smi")
         if binary is None:
             return False
@@ -290,9 +295,30 @@ class LlamaServerRuntime:
                 check=True,
             )
             available = int(result.stdout.splitlines()[0].strip()) * 1024 * 1024
-            required = self.config.model_path.stat().st_size + self.config.mmproj_path.stat().st_size
-            return available >= required + 1024 * 1024 * 1024
+            return available >= self._projector_memory_requirement()
         except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            return False
+
+    def _projector_memory_requirement(self) -> int:
+        """Return both model file sizes plus 1 GiB of headroom, in bytes."""
+
+        models = self.config.model_path.stat().st_size + self.config.mmproj_path.stat().st_size
+        return models + 1024 * 1024 * 1024
+
+    def _apple_silicon_fits_projector(self) -> bool:
+        """Use Metal when the models need at most half of the installed memory.
+
+        Metal limits how much unified memory the GPU may use, and other apps
+        share the same pool. Half is a conservative estimate, not a measurement
+        of free memory. Intel Macs keep the projector on CPU.
+        """
+
+        if platform.machine() != "arm64":
+            return False
+        try:
+            installed = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+            return self._projector_memory_requirement() <= installed // 2
+        except (OSError, ValueError):
             return False
 
     def ensure_started(self) -> None:
