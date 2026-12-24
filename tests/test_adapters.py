@@ -333,7 +333,53 @@ class AdapterTests(unittest.TestCase):
                 with registry.open(media) as adapted:
                     self.assertIn("ffprobe stdout exceeded", " ".join(adapted.warnings))
 
-    @unittest.skipIf(sys.platform.startswith("linux"), "non-Linux capability check")
+    def test_macos_pdf_uses_private_copy_and_sips_page(self) -> None:
+        with TemporaryDirectory() as directory:
+            pdf = Path(directory) / "sample.pdf"
+            pdf.write_bytes(b"%PDF-1.4\noriginal")
+            copies: list[Path] = []
+
+            def fake_capture(
+                command: list[str],
+                *,
+                stdout_limit: int | None,
+                pass_fds: tuple[int, ...] = (),
+            ) -> BoundedProcessResult:
+                self.assertEqual(command[0], "/usr/bin/sips")
+                self.assertEqual(pass_fds, ())
+                copy = Path(command[-3])
+                self.assertNotEqual(copy, pdf)
+                self.assertEqual(copy.read_bytes(), b"%PDF-1.4\noriginal")
+                self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+                copies.append(copy)
+                Path(command[-1]).write_bytes(b"jpeg")
+                return BoundedProcessResult(0, b"", b"")
+
+            registry = FileAdapterRegistry()
+            with (
+                patch.object(sys, "platform", "darwin"),
+                patch("mingtu_ai.adapters.registry.shutil.which", return_value=None),
+                patch.object(registry, "_capture", side_effect=fake_capture),
+            ):
+                with registry.open(pdf) as adapted:
+                    self.assertEqual(len(adapted.image_paths), 1)
+                    self.assertFalse(copies[0].exists())
+
+    def test_macos_pdf_copy_is_bounded(self) -> None:
+        with TemporaryDirectory() as directory:
+            pdf = Path(directory) / "sample.pdf"
+            pdf.write_bytes(b"%PDF-1.4\n" + b"x" * 64)
+            registry = FileAdapterRegistry(AdapterLimits(max_parser_copy_bytes=16))
+            with (
+                patch.object(sys, "platform", "darwin"),
+                self.assertRaisesRegex(AdapterError, "too large"),
+            ):
+                with registry.open(pdf):
+                    pass
+
+    @unittest.skipIf(
+        sys.platform.startswith(("linux", "darwin")), "platform without a secure PDF path"
+    )
     def test_external_pdf_reader_refuses_to_pass_input_without_secure_descriptor(self) -> None:
         with TemporaryDirectory() as directory:
             pdf = Path(directory) / "sample.pdf"

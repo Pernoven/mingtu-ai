@@ -7,7 +7,7 @@
 | 類型 | 辨識 | 處理 | 限制 |
 |---|---|---|---|
 | 圖片 | AVIF、BMP、GIF、HEIC/HEIF、JPEG、PNG、TIFF、WebP 副檔名，部分 magic bytes | 原圖傳給本地 provider | 是否可解碼取決於 llama.cpp / model build；provider 單圖預設上限 20 MiB |
-| PDF | `.pdf` 或 `%PDF-` | `pdftotext` 最多前 12 頁；`pdftoppm` 渲染第一頁 PNG | 掃描檔的文字取出可能為空；尚無獨立 OCR，但代表頁可供 vision model |
+| PDF | `.pdf` 或 `%PDF-` | `pdftotext` 最多前 12 頁；`pdftoppm` 渲染第一頁 PNG。macOS 先建立私有暫存副本再解析；沒有 `pdftoppm` 時用內建 `sips` 渲染第一頁 JPEG | 掃描檔的文字取出可能為空；尚無獨立 OCR，但代表頁可供 vision model |
 | 文字 / 程式碼 | TXT、MD、JSON、CSV、Python、C/C++、JS/TS、Rust、Go、HTML/CSS、YAML 等 | UTF-8-sig / UTF-16 BOM 受限預覽；JSON root type、CSV 前 100 rows | 最多讀 256 KiB，最多 16,000 字元；其他 encoding 以 replacement character 處理 |
 | OOXML | DOCX、PPTX、XLSX | 只讀 ZIP 中特定 XML，擷取 paragraph / slide / cell 文字 | 不還原排版、圖片、formula 語意或 macro |
 | ODF | ODT、ODS、ODP | 只讀 `content.xml` / `meta.xml` 中文字 | 不還原排版或嵌入物件 |
@@ -24,6 +24,7 @@
 - external parser stderr: 4 KiB，擷取過程即強制上限
 - model 文字預覽: 16,000 字元
 - PDF 文字頁數: 12
+- macOS PDF 暫存副本: 256 MiB（超過即拒絕）
 - archive 成員: 200；成員名: 300 字元
 - Office XML: 最多 128 個 member，單個 2 MiB，總共 8 MiB
 - ZIP / TAR parser 單次 index read: 2 MiB（進入配置前即拒絕更大要求）

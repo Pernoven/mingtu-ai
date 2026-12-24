@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import zipfile
@@ -23,6 +24,7 @@ from .secure_input import (
     OpenedRegularFile,
     duplicated_binary_stream,
     open_regular_file,
+    parser_input,
     read_bounded,
 )
 from .subprocesses import (
@@ -247,59 +249,73 @@ class FileAdapterRegistry:
         warnings: list[str] = []
         text: str | None = None
         images: list[Path] = []
-        inherited_path = opened.proc_path()
-
-        pdftotext = shutil.which("pdftotext")
-        if pdftotext:
-            try:
-                completed = self._capture(
-                    [
-                        pdftotext, "-f", "1", "-l", str(self.limits.max_pdf_pages),
-                        "-enc", "UTF-8", "-nopgbrk", inherited_path, "-",
-                    ],
-                    stdout_limit=self.limits.max_input_bytes,
-                    pass_fds=(opened.fd,),
-                )
-            except ProcessOutputLimitError as error:
-                if error.stream == "stdout":
-                    metadata["content_truncated"] = True
-                    warnings.append("pdftotext output exceeded the byte limit")
-                else:
-                    warnings.append(f"pdftotext failed: {_safe_error(error)}")
-            except (OSError, BoundedProcessError) as error:
-                warnings.append(f"pdftotext failed: {_safe_error(error)}")
-            else:
-                if completed.returncode == 0:
-                    text = _decode_bytes(completed.stdout)
-                    text, truncated = _bounded_text(text, self.limits.max_text_chars)
-                    if truncated:
-                        metadata["content_truncated"] = True
-                        warnings.append("PDF text preview was truncated")
-                else:
-                    detail = _decode_bytes(completed.stderr).strip()
-                    warnings.append(
-                        f"pdftotext exited with {completed.returncode}: {detail[:240]}"
+        with parser_input(
+            opened, temp_directory, max_copy_bytes=self.limits.max_parser_copy_bytes
+        ) as (input_path, pass_fds):
+            pdftotext = shutil.which("pdftotext")
+            if pdftotext:
+                try:
+                    completed = self._capture(
+                        [
+                            pdftotext, "-f", "1", "-l", str(self.limits.max_pdf_pages),
+                            "-enc", "UTF-8", "-nopgbrk", input_path, "-",
+                        ],
+                        stdout_limit=self.limits.max_input_bytes,
+                        pass_fds=pass_fds,
                     )
-        else:
-            warnings.append("pdftotext is unavailable")
-
-        pdftoppm = shutil.which("pdftoppm")
-        if pdftoppm:
-            prefix = temp_directory / "representative-page"
-            error = self._run(
-                [
-                    pdftoppm, "-f", "1", "-l", "1", "-singlefile",
-                    "-scale-to", "1600", "-png", inherited_path, os.fspath(prefix),
-                ],
-                pass_fds=(opened.fd,),
-            )
-            rendered = prefix.with_suffix(".png")
-            if error is None and rendered.is_file():
-                images.append(rendered)
+                except ProcessOutputLimitError as error:
+                    if error.stream == "stdout":
+                        metadata["content_truncated"] = True
+                        warnings.append("pdftotext output exceeded the byte limit")
+                    else:
+                        warnings.append(f"pdftotext failed: {_safe_error(error)}")
+                except (OSError, BoundedProcessError) as error:
+                    warnings.append(f"pdftotext failed: {_safe_error(error)}")
+                else:
+                    if completed.returncode == 0:
+                        text = _decode_bytes(completed.stdout)
+                        text, truncated = _bounded_text(text, self.limits.max_text_chars)
+                        if truncated:
+                            metadata["content_truncated"] = True
+                            warnings.append("PDF text preview was truncated")
+                    else:
+                        detail = _decode_bytes(completed.stderr).strip()
+                        warnings.append(
+                            f"pdftotext exited with {completed.returncode}: {detail[:240]}"
+                        )
             else:
-                warnings.append(error or "pdftoppm produced no representative page")
-        else:
-            warnings.append("pdftoppm is unavailable")
+                warnings.append("pdftotext is unavailable")
+
+            pdftoppm = shutil.which("pdftoppm")
+            if pdftoppm:
+                prefix = temp_directory / "representative-page"
+                error = self._run(
+                    [
+                        pdftoppm, "-f", "1", "-l", "1", "-singlefile",
+                        "-scale-to", "1600", "-png", input_path, os.fspath(prefix),
+                    ],
+                    pass_fds=pass_fds,
+                )
+                rendered = prefix.with_suffix(".png")
+                if error is None and rendered.is_file():
+                    images.append(rendered)
+                else:
+                    warnings.append(error or "pdftoppm produced no representative page")
+            elif sys.platform == "darwin":
+                # JPEG has no alpha channel, so the page keeps a white background.
+                rendered = temp_directory / "representative-page.jpg"
+                error = self._run(
+                    [
+                        "/usr/bin/sips", "-s", "format", "jpeg", "-Z", "1600",
+                        input_path, "--out", os.fspath(rendered),
+                    ]
+                )
+                if error is None and rendered.is_file():
+                    images.append(rendered)
+                else:
+                    warnings.append(error or "sips produced no representative page")
+            else:
+                warnings.append("pdftoppm is unavailable")
 
         return AdaptedFile(
             source_path=source,

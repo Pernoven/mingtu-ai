@@ -15,6 +15,7 @@ import errno
 import os
 from pathlib import Path
 import stat
+import sys
 from typing import BinaryIO
 
 from .models import AdapterError, FileChangedError
@@ -60,6 +61,41 @@ class OpenedRegularFile:
         except OSError:
             return False
         return stat.S_ISREG(info.st_mode) and identity_from_stat(info) == self.identity
+
+
+@contextmanager
+def parser_input(
+    opened: OpenedRegularFile,
+    temp_directory: Path,
+    *,
+    max_copy_bytes: int,
+) -> Iterator[tuple[str, tuple[int, ...]]]:
+    """Yield a child-readable path and the descriptors the child must inherit.
+
+    Linux children read the already-open descriptor through ``/proc/self/fd``.
+    macOS has no ``/proc``, so the descriptor's bytes are copied into the
+    caller's private temporary directory; the original pathname is not reopened.
+    """
+
+    if sys.platform != "darwin":
+        yield opened.proc_path(), (opened.fd,)
+        return
+
+    if opened.identity[2] > max_copy_bytes:
+        raise AdapterError("file is too large for a private parser copy")
+    copy = temp_directory / f"parser-input{opened.path.suffix.casefold()}"
+    target = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(target, "wb") as stream:
+            offset = 0
+            while chunk := os.pread(opened.fd, 1024 * 1024, offset):
+                offset += len(chunk)
+                if offset > max_copy_bytes:
+                    raise AdapterError("file is too large for a private parser copy")
+                stream.write(chunk)
+        yield os.fspath(copy), ()
+    finally:
+        copy.unlink(missing_ok=True)
 
 
 class BoundedReadProxy:
