@@ -71,7 +71,7 @@ scripts/
 1. inotify 只將 `IN_CLOSE_WRITE` 或 `IN_MOVED_TO` 的一般檔案送入分析；`IN_MOVED_FROM` 僅用來關聯移動事件。
 2. `FileEventMonitor` 確認大小 / mtime 穩定，並依 filesystem snapshot 去重。程式自己的 accept / undo 改名會在共用 lock 內完成並註冊，只有同時符合 inotify cookie、來源／目的路徑與檔案 identity 的 destination 事件會被抑制。關聯有 TTL 和 capacity 上限，不會因同名或重用 inode 而廣泛忽略外部新檔。
 3. `SingleWorkerQueue` 以 FIFO 依序處理。一個檔案失敗不會丟掉後續任務。Pending admission 預設上限為 256，可由 `AppConfig.max_pending_tasks` 調整（`0` 表示拒絕所有新任務）。達限的 submission 不會丟失狀態：它會收到帶 `QueueCapacityError` 的 terminal `FAILED` task，觸發同一 `on_change` 管線記入 history 與通知；`_pending` 和 task retention 因此都有明確上限。
-4. adapter 先用 `O_NOFOLLOW` + `fstat` 將輸入綁定為 regular-file descriptor，並在模型啟動前準備受限輸入。內建 parser 讀同一 descriptor；Poppler / FFmpeg 則由 `pass_fds` 繼承後開 `/proc/self/fd/N`，避免 pathname swap 導向另一個檔案。adapter 失敗時不必載入模型。
+4. adapter 先用 `O_NOFOLLOW` + `fstat` 將輸入綁定為 regular-file descriptor，並在模型啟動前準備受限輸入。內建 parser 讀同一 descriptor；Poppler / FFmpeg 則由 `pass_fds` 繼承後開 `/proc/self/fd/N`，避免 pathname swap 導向另一個檔案。macOS 的 PDF 例外：parser 讀取由該 descriptor 複製出的私有暫存副本。adapter 失敗時不必載入模型。
 5. provider 進入 `runtime.job()` 時才檢查 `3001`、啟動 child 並等待 `/health` 明確回傳 `{"status":"ok"}`。
 6. 同批次任務共用 runtime；當批 context 結束時關閉自己的 child，等待退出並確認 port 釋放。
 7. 無論 adapter/provider 成功或失敗，temporary context 都會嘗試刪除衍生頁面與影格。

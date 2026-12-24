@@ -38,7 +38,7 @@
 ## 已有緩解
 
 - adapter 以 `O_NOFOLLOW` 開啟 pathname，再用 `fstat` 要求 regular file；MIME、文字、Office、ZIP/TAR 與 metadata 都由同一個已綁定 descriptor 讀取，不在 `lstat` 後重新 follow pathname。
-- PDF / 影音 external parser 透過只在 child 繼承的 descriptor 與 `/proc/self/fd/N` 讀取同一 inode；provider 也從 adapter 繼承的 image descriptor 進行有上限的讀取。
+- PDF / 影音 external parser 透過只在 child 繼承的 descriptor 與 `/proc/self/fd/N` 讀取同一 inode；provider 也從 adapter 繼承的 image descriptor 進行有上限的讀取。macOS 沒有 `/proc`：PDF 改為從已開啟的 descriptor 複製一份到私有暫存目錄（權限 `0600`、上限 256 MiB、解析後刪除），由 parser 讀副本；沒有 `pdftoppm` 時用 `osascript`（PDFKit）檢查是否需要密碼，再用 `sips` 渲染第一頁。
 - 穩定檢查需要連續 filesystem snapshot 不變才交給 adapter。
 - 文字、XML、archive 成員數、member size、壓縮比與 model request 都有上限；external command 有 wall-clock timeout，擷取的 stdout / stderr 在子行程產生期間同步排空並強制 byte limit。超限或逾時時只終止與回收本次建立的 `Popen` child。
 - Office XML 拒絕 DTD / entity declaration。
@@ -51,12 +51,12 @@
 
 ## 殘餘風險
 
-- FFmpeg、Poppler、Python archive/XML parser 仍會處理不受信任輸入；必須及時套用上游安全更新。
+- FFmpeg、Poppler、macOS CoreGraphics（`sips`／PDFKit）、Python archive/XML parser 仍會處理不受信任輸入；必須及時套用上游安全更新。
 - `127.0.0.1:3001` 沒有應用層認證。同 user / host 的惡意行程在 model 存活時可能發請求。
 - 由命圖 AI 新建的 SQLite history 目錄會設為 `0700`，database / WAL / SHM 會收緊為 `0600`。若使用者指定既有目錄，程式不會擅自修改該目錄權限。這可防止其他 UID 直接讀取 history 檔，但無法隔離同 UID 的惡意行程。
 - 權重本身可能不受信任；應從官方來源取得並核對檔案、授權與來源。
 - 建議檔名會出現在 Plasma 通知及 SQLite。這些文字可能間接暴露原內容。
-- `TemporaryDirectory` 可處理正常與 Python exception cleanup，但 `SIGKILL`、kernel crash 或斷電可留下 OS temp 檔。
+- `TemporaryDirectory` 可處理正常與 Python exception cleanup，但 `SIGKILL`、kernel crash 或斷電可留下 OS temp 檔；macOS 上可能包含 PDF 的完整副本。
 - 監控只處理指定目錄的一層，不遞迴子目錄。
 - `O_NOFOLLOW` 只阻擋最後一層 symlink；若同 UID 惡意行程可重寫父目錄、修改已開啟 inode 並回復 timestamp，或干預 private temp 目錄，不能僅靠 descriptor identity 完全隔離。目前會在 adapter/provider 讀取前後核對 inode、size 與 mtime，並在 coordinator 再檢查 pathname identity；強化的同 UID 隔離需另加 sandbox / namespace。
 - `renameat2(RENAME_NOREPLACE)` 已消除 production 一般 producer 的 final unlink race；pre-syscall identity check 與 atomic syscall 之間仍可能發生 source replacement，postcheck 會保留資料並標記 `requires_manual_recovery`。這仍不能保證隔離能持續改寫路徑的同 UID 惡意行程。

@@ -48,6 +48,14 @@ _AUDIO_SUFFIXES = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".w
 _TAR_SUFFIXES = (".tar", ".tar.bz2", ".tar.gz", ".tar.lzma", ".tar.xz", ".tbz", ".tbz2", ".tgz", ".txz")
 _SLIDE_RE = re.compile(r"^ppt/slides/slide\d+\.xml$")
 _SHEET_RE = re.compile(r"^xl/worksheets/sheet\d+\.xml$")
+# JavaScript for Automation: ask PDFKit whether a document needs a password.
+_PDF_LOCK_SCRIPT = (
+    "ObjC.import('Quartz');"
+    "function run(argv) {"
+    "const d = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));"
+    "return !d.isNil() && d.isLocked ? 'locked' : 'open';"
+    "}"
+)
 
 
 def detect_mime_type(path: Path | str) -> str:
@@ -304,7 +312,7 @@ class FileAdapterRegistry:
             elif sys.platform == "darwin":
                 # JPEG has no alpha channel, so the page keeps a white background.
                 rendered = temp_directory / "representative-page.jpg"
-                error = self._run(
+                error = self._macos_pdf_refusal(opened, input_path) or self._run(
                     [
                         "/usr/bin/sips", "-s", "format", "jpeg", "-Z", "1600",
                         input_path, "--out", os.fspath(rendered),
@@ -328,6 +336,30 @@ class FileAdapterRegistry:
             source_identity=opened.identity,
             image_file_descriptors=tuple(None for _item in images),
         )
+
+    def _macos_pdf_refusal(
+        self, opened: OpenedRegularFile, input_path: str
+    ) -> str | None:
+        """Return why ``sips`` must not render this input, or ``None``."""
+
+        # sips converts many image formats, so require a PDF header first.
+        header, _truncated = read_bounded(opened.fd, 1024)
+        if b"%PDF-" not in header:
+            return "file has no PDF header; no page was rendered"
+        # sips reports success and writes a blank page for a locked PDF.
+        try:
+            completed = self._capture(
+                ["/usr/bin/osascript", "-l", "JavaScript", "-e", _PDF_LOCK_SCRIPT, input_path],
+                stdout_limit=64,
+            )
+        except (OSError, BoundedProcessError) as error:
+            return f"PDF password check failed: {_safe_error(error)}"
+        answer = completed.stdout.strip()
+        if completed.returncode != 0 or answer not in (b"open", b"locked"):
+            return "PDF password check failed; no page was rendered"
+        if answer == b"locked":
+            return "PDF requires a password; no page was rendered"
+        return None
 
     def _adapt_office(self, opened: OpenedRegularFile, mime_type: str) -> AdaptedFile:
         source = opened.path

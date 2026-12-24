@@ -333,6 +333,7 @@ class AdapterTests(unittest.TestCase):
                 with registry.open(media) as adapted:
                     self.assertIn("ffprobe stdout exceeded", " ".join(adapted.warnings))
 
+    @unittest.skipIf(sys.platform == "win32", "macOS copy path needs os.pread")
     def test_macos_pdf_uses_private_copy_and_sips_page(self) -> None:
         with TemporaryDirectory() as directory:
             pdf = Path(directory) / "sample.pdf"
@@ -345,8 +346,10 @@ class AdapterTests(unittest.TestCase):
                 stdout_limit: int | None,
                 pass_fds: tuple[int, ...] = (),
             ) -> BoundedProcessResult:
-                self.assertEqual(command[0], "/usr/bin/sips")
                 self.assertEqual(pass_fds, ())
+                if command[0] == "/usr/bin/osascript":
+                    return BoundedProcessResult(0, b"open\n", b"")
+                self.assertEqual(command[0], "/usr/bin/sips")
                 copy = Path(command[-3])
                 self.assertNotEqual(copy, pdf)
                 self.assertEqual(copy.read_bytes(), b"%PDF-1.4\noriginal")
@@ -365,6 +368,7 @@ class AdapterTests(unittest.TestCase):
                     self.assertEqual(len(adapted.image_paths), 1)
                     self.assertFalse(copies[0].exists())
 
+    @unittest.skipIf(sys.platform == "win32", "macOS copy path needs os.pread")
     def test_macos_pdf_copy_is_bounded(self) -> None:
         with TemporaryDirectory() as directory:
             pdf = Path(directory) / "sample.pdf"
@@ -376,6 +380,42 @@ class AdapterTests(unittest.TestCase):
             ):
                 with registry.open(pdf):
                     pass
+
+    @unittest.skipIf(sys.platform == "win32", "macOS copy path needs os.pread")
+    def test_macos_pdf_reports_why_no_page_was_rendered(self) -> None:
+        cases = (
+            (b"%PDF-1.4\n", b"locked\n", 0, "requires a password", 1),
+            (b"%PDF-1.4\n", b"", 1, "password check failed", 1),
+            (b"%PDF-1.4\n", b"open\n", 13, "exited with 13", 2),
+            (b"8BPS not a pdf", b"open\n", 0, "no PDF header", 0),
+        )
+        for content, answer, status, warning, calls in cases:
+            with self.subTest(warning=warning), TemporaryDirectory() as directory:
+                pdf = Path(directory) / "sample.pdf"
+                pdf.write_bytes(content)
+                commands: list[list[str]] = []
+
+                def fake_capture(
+                    command: list[str],
+                    *,
+                    stdout_limit: int | None,
+                    pass_fds: tuple[int, ...] = (),
+                ) -> BoundedProcessResult:
+                    commands.append(command)
+                    if command[0] == "/usr/bin/sips":
+                        return BoundedProcessResult(status, b"", b"")
+                    return BoundedProcessResult(status if status == 1 else 0, answer, b"")
+
+                registry = FileAdapterRegistry()
+                with (
+                    patch.object(sys, "platform", "darwin"),
+                    patch("mingtu_ai.adapters.registry.shutil.which", return_value=None),
+                    patch.object(registry, "_capture", side_effect=fake_capture),
+                ):
+                    with registry.open(pdf) as adapted:
+                        self.assertEqual(adapted.image_paths, ())
+                        self.assertIn(warning, " ".join(adapted.warnings))
+                self.assertEqual(len(commands), calls)
 
     @unittest.skipIf(
         sys.platform.startswith(("linux", "darwin")), "platform without a secure PDF path"

@@ -3,7 +3,8 @@
 The pathname is resolved exactly once with ``O_NOFOLLOW`` when the platform
 provides it.  All content reads and parser subprocesses then use the resulting
 regular-file descriptor, so replacing the directory entry cannot redirect an
-in-flight analysis to another file.
+in-flight analysis to another file.  The exception is PDF parsing on macOS,
+where children read a private temporary copy made from that descriptor.
 """
 
 from __future__ import annotations
@@ -83,7 +84,7 @@ def parser_input(
 
     if opened.identity[2] > max_copy_bytes:
         raise AdapterError("file is too large for a private parser copy")
-    copy = temp_directory / f"parser-input{opened.path.suffix.casefold()}"
+    copy = temp_directory / "parser-input.pdf"
     target = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(target, "wb") as stream:
