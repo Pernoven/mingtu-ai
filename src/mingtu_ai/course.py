@@ -125,7 +125,7 @@ class CourseConsole(Cmd):
             return
         message = self._text(
             "已改名為 {name!r}。復原指令為 undo {id}。",
-            "Renamed to {name!r}. To restore the original name, type undo {id}.",
+            "Renamed to {name!r}.\nType undo {id} to restore the original filename.",
         )
         print(message.format(name=renamed.target_path.name, id=renamed.id), file=self.stdout)
 
@@ -222,7 +222,11 @@ def run_course_console(
         ready.wait()
         if not monitor_failed.is_set():
             if compact_intro:
-                print("Type pending to review suggestions or help for all commands.", file=stdout)
+                print(
+                    "Type pending to review suggestions or help for all commands.\n"
+                    "Type undo <rename ID> to restore an original filename.",
+                    file=stdout,
+                )
             else:
                 for directory in coordinator.watch_directories:
                     label = "Watching" if english else "正在監控"

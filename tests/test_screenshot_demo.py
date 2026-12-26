@@ -2,12 +2,14 @@ import io
 import json
 from contextlib import nullcontext
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from mingtu_ai import AnalysisInput, NamingSuggestion
 from mingtu_ai.cli import _watch_directories, build_parser, main
+from mingtu_ai.course import CourseConsole
 from mingtu_ai.providers import LocalGemmaProvider
 from mingtu_ai.screenshot_demo import ScreenshotMonitor, ScreenshotProvider
 from mingtu_ai.watcher import FileEventMonitor
@@ -38,7 +40,7 @@ class ScreenshotDemoTests(unittest.TestCase):
             self.assertEqual(result.exception.code, 2)
             self.assertIn("requires macOS", error.getvalue())
 
-    def test_cli_shows_only_the_english_hint_and_prompt_at_startup(self):
+    def test_cli_shows_only_the_english_hints_and_prompt_at_startup(self):
         def run_forever(stop, *, on_ready):
             on_ready()
             stop.wait(2)
@@ -56,7 +58,24 @@ class ScreenshotDemoTests(unittest.TestCase):
             )
         self.assertEqual(
             output.getvalue(),
-            "Type pending to review suggestions or help for all commands.\nMingtu> ",
+            "Type pending to review suggestions or help for all commands.\n"
+            "Type undo <rename ID> to restore an original filename.\n"
+            "Mingtu> ",
+        )
+
+    def test_accept_shows_the_undo_command_for_the_actual_rename_id(self):
+        rename = SimpleNamespace(id=42, target_path=Path("folder_structure_comparison.png"))
+        coordinator = SimpleNamespace(accept_proposal=lambda *_args, **_kwargs: rename)
+        output = io.StringIO()
+        console = CourseConsole(
+            coordinator, stdin=io.StringIO(), stdout=output,
+            monitor_failed=threading.Event(), english=True,
+        )
+        console.onecmd("accept 1")
+        self.assertEqual(
+            output.getvalue(),
+            "Renamed to 'folder_structure_comparison.png'.\n"
+            "Type undo 42 to restore the original filename.\n",
         )
 
     def test_image_request_omits_filename_and_metadata(self):
