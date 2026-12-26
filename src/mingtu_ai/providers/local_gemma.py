@@ -67,11 +67,13 @@ class LocalGemmaProvider:
         config: ProviderConfig | None = None,
         *,
         client: httpx.Client | None = None,
+        english_errors: bool = False,
     ) -> None:
         self.runtime = runtime
         self.config = config or ProviderConfig()
         self._client = client or httpx.Client(trust_env=False)
         self._owns_client = client is None
+        self._english_errors = english_errors
 
     def analyze(self, item: AnalysisInput) -> NamingSuggestion:
         """Return a validated suggestion; never rename or write ``item``."""
@@ -102,20 +104,34 @@ class LocalGemmaProvider:
             if not retryable or timeout <= 0:
                 break
 
+        count = len(failures)
+        message = self._failure_message(failures[-1], count)
+        raise ProviderError(message, attempts=failures, attempt_count=count)
+
+    def _failure_message(self, failure: dict, count: int) -> str:
+        if self._english_errors:
+            hint = {
+                "response": "The model returned an invalid suggestion. Try capturing the image again.",
+                "request": "The local inference request failed. Check llama-server and try again.",
+                "runtime": "The local model server is unavailable. Check the model and server settings.",
+            }[failure["stage"]]
+            if failure["code"] == "model_file":
+                hint = "Check that the model and projector are readable GGUF files."
+            elif failure["code"] == "port_in_use":
+                hint = "Port 3001 is already in use. Close the other demo session and try again."
+            attempts = "attempt" if count == 1 else "attempts"
+            return f"Analysis failed after {count} {attempts}. {hint}"
+
         hint = {
             "response": "模型回覆格式不符，可稍後用 --once 重新分析",
             "request": "本機推論請求失敗，請檢查 llama-server 的狀態",
             "runtime": "本機模型服務無法使用，請執行 --doctor 檢查設定與連接埠",
-        }[failures[-1]["stage"]]
-        if failures[-1]["code"] == "model_file":
+        }[failure["stage"]]
+        if failure["code"] == "model_file":
             hint = "模型或 projector 檔案無法讀取，請檢查路徑與 GGUF 格式"
-        elif failures[-1]["code"] == "port_in_use":
+        elif failure["code"] == "port_in_use":
             hint = "127.0.0.1:3001 已被占用，未停止其他程序"
-        count = len(failures)
-        raise ProviderError(
-            f"分析失敗（已嘗試 {count} 次）：{hint}。原檔未變更。",
-            attempts=failures, attempt_count=count,
-        )
+        return f"分析失敗（已嘗試 {count} 次）：{hint}。原檔未變更。"
 
     def _request(self, payload: dict[str, Any], timeout: float) -> NamingSuggestion | dict:
         """Classify only known failures; never retain exception bodies or input."""

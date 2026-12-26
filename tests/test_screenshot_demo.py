@@ -1,5 +1,6 @@
 import io
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -35,7 +36,28 @@ class ScreenshotDemoTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as result:
                 main(["--screenshot-demo"])
             self.assertEqual(result.exception.code, 2)
-            self.assertIn("僅支援 macOS", error.getvalue())
+            self.assertIn("requires macOS", error.getvalue())
+
+    def test_cli_shows_only_the_english_hint_and_prompt_at_startup(self):
+        def run_forever(stop, *, on_ready):
+            on_ready()
+            stop.wait(2)
+
+        coordinator = SimpleNamespace(run_forever=run_forever, watch_directories=[Path.home()])
+        output = io.StringIO()
+        with (
+            patch("mingtu_ai.cli.sys.platform", "darwin"),
+            patch("mingtu_ai.cli.create_coordinator", return_value=nullcontext(coordinator)),
+        ):
+            self.assertEqual(
+                main(["--screenshot-demo", "--watch", str(Path.home())],
+                     stdin=io.StringIO("quit\n"), stdout=output, environ={}),
+                0,
+            )
+        self.assertEqual(
+            output.getvalue(),
+            "Type pending to review suggestions or help for all commands.\nMingtu> ",
+        )
 
     def test_image_request_omits_filename_and_metadata(self):
         path = Path("Original Screenshot 2030-01-01 101010.png")

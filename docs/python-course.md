@@ -14,9 +14,9 @@ env PYTHONPATH=src python -m mingtu_ai --screenshot-demo \
 
 用 `--llama-server FILE` 可指定不在 `PATH` 裡的執行檔。預設監控 macOS 目前的截圖儲存資料夾。若沒有設定儲存位置，會使用桌面。可用 `--watch DIR` 指定其他既有資料夾。展示預設使用當次的暫存歷史紀錄，離開時清除。若要留存紀錄，可用 `--history-db FILE` 指定監控區外的資料庫。
 
-1. 等到「正在監控」。把終端機印出的 `open …` 貼到另一個分頁，在 Finder 顯示被監控的資料夾。
+1. 等到英文提示 `Mingtu>`。在 Finder 開啟 macOS 的截圖儲存資料夾，或開啟你用 `--watch` 指定的資料夾。
 2. 用 **⌘⇧4** 擷取合成或公開內容並存成 PNG 或 JPEG。展示模式會處理開始監控後新增或更新的圖片。
-3. 看到「收到新的檔名建議」後輸入 `pending`。模型依照畫面內容提供簡短英文檔名，例如 `folder_structure_comparison.png`。系統檔名及檔案修改時間不會送給模型。
+3. 看到 **New filename suggestion is ready.** 後輸入 `pending`。模型依照畫面內容提供簡短英文檔名，例如 `folder_structure_comparison.png`。系統檔名及檔案修改時間不會送給模型。
 4. 輸入 `accept N`，用實際建議編號取代 N。Finder 裡的檔案會在原資料夾改名。用畫面印出的 `undo M` 復原，再輸入 `quit` 離開。
 
 ## 在 CachyOS 與 macOS 重現同一次展示
