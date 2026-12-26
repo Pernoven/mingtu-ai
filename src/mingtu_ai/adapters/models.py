@@ -24,6 +24,7 @@ class AdapterLimits:
     max_input_bytes: int = 256 * 1024
     max_text_chars: int = 16_000
     max_pdf_pages: int = 12
+    max_pdfkit_bytes: int = 100 * 1024 * 1024
     max_archive_members: int = 200
     max_member_name_chars: int = 300
     max_office_xml_members: int = 128

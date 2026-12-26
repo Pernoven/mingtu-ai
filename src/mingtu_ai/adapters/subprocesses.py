@@ -67,7 +67,7 @@ def run_bounded_process(
     whose stdout is also being consumed.  On timeout or overflow, cleanup sends
     signals only through the ``Popen`` object created in this function.
     ``pass_fds`` is restricted to explicitly owned input descriptors that a
-    child parser accesses through ``/proc/self/fd``.
+    child parser accesses through ``/proc/self/fd`` or ``/dev/fd``.
     """
 
     if timeout <= 0:
