@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-blue.svg)](#platform-status)
-[![CI Status](https://github.com/Pernoven/mingtu-ai/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![CI Status](https://github.com/Pernoven/mingtu-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/Pernoven/mingtu-ai/actions/workflows/ci.yml)
 
 > Local-first AI file naming assistant powered by Gemma 4 & llama.cpp.
 
@@ -13,7 +13,7 @@ English | [繁體中文說明](README.zh-TW.md)
 
 ## Platform Status
 
-The course targets the Python CLI on **CachyOS and macOS**. Both use the same naming, confirmation and history logic; the platform-specific watchers differ. The [CachyOS/KDE validation](docs/validation/resident/validation.md) covers the older desktop workflow. [PR #11](https://github.com/Pernoven/mingtu-ai/pull/11) reports real-model rename and undo on an earlier Mac revision. Complete same-commit, same-model, Python 3.13.18 acceptance on both physical machines is still pending. The legacy Qt desktop and Windows are outside course acceptance. [GitHub Actions](../../actions) tests Ubuntu, macOS and Windows; consult the current matrix results. CI is not a substitute for physical-machine acceptance.
+The course targets the Python CLI on **CachyOS and macOS**. Both use the same naming, confirmation and history logic; the platform-specific watchers differ. The [CachyOS/KDE validation](docs/validation/resident/validation.md) covers the older desktop workflow. [PR #11](https://github.com/Pernoven/mingtu-ai/pull/11) reports real-model rename and undo on an earlier Mac revision. Complete same-commit, same-model, Python 3.13.18 acceptance on both physical machines is still pending. The legacy Qt desktop and Windows are outside course acceptance. [GitHub Actions](https://github.com/Pernoven/mingtu-ai/actions) tests Ubuntu, macOS and Windows; consult the current matrix results. CI is not a substitute for physical-machine acceptance.
 
 [Isolated CLI demo and code walkthrough](docs/python-course.md) · [Team roles and 15-minute recording plan](docs/course-delivery.md) (Traditional Chinese)
 

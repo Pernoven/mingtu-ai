@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13-blue.svg)](https://www.python.org/)
 [![平台](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-blue.svg)](#目前狀態)
-[![CI Status](https://github.com/Pernoven/mingtu-ai/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![CI Status](https://github.com/Pernoven/mingtu-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/Pernoven/mingtu-ai/actions/workflows/ci.yml)
 
 > 在檔案誕生的那一刻，用你自己電腦裡的 AI 讀懂它，再給它一個以後找得到的名字。
 
@@ -32,7 +32,7 @@
 
 ## 目前狀態
 
-課堂交付目標為 **CachyOS 與 macOS 的 Python CLI**。兩平台共用命名、確認及歷史邏輯，監控器依平台選擇。[既有 CachyOS／KDE 驗證](docs/validation/resident/validation.md)涵蓋舊版桌面流程；[PR #11](https://github.com/Pernoven/mingtu-ai/pull/11) 記錄較早版本在 Mac 實機以真模型完成改名及復原。同一提交、相同模型及 Python 3.13.18 的雙平台完整實機驗收尚待完成。舊 Qt 桌面與 Windows 不列入課堂驗收。[GitHub Actions](../../actions) 保留 Ubuntu、macOS、Windows 測試，請查看當前矩陣結果；CI 不等同實機驗收。
+課堂交付目標為 **CachyOS 與 macOS 的 Python CLI**。兩平台共用命名、確認及歷史邏輯，監控器依平台選擇。[既有 CachyOS／KDE 驗證](docs/validation/resident/validation.md)涵蓋舊版桌面流程；[PR #11](https://github.com/Pernoven/mingtu-ai/pull/11) 記錄較早版本在 Mac 實機以真模型完成改名及復原。同一提交、相同模型及 Python 3.13.18 的雙平台完整實機驗收尚待完成。舊 Qt 桌面與 Windows 不列入課堂驗收。[GitHub Actions](https://github.com/Pernoven/mingtu-ai/actions) 保留 Ubuntu、macOS、Windows 測試，請查看當前矩陣結果；CI 不等同實機驗收。
 
 ## 命名語言
 
