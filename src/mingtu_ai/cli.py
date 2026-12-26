@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
+from functools import partial
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
+from tempfile import TemporaryDirectory
 from typing import Sequence, TextIO
 
 from mingtu_ai import AppConfig, LlamaServerConfig, __version__
@@ -19,6 +22,7 @@ from mingtu_ai.desktop_paths import (
     load_user_settings,
     load_user_watch_directories,
     macos_default_screenshot_directory,
+    macos_screencapture_location,
     macos_screenshot_directory,
     update_user_settings,
     spectacle_screenshot_directory,
@@ -28,7 +32,9 @@ from mingtu_ai.diagnostics.doctor import check_mmproj, check_model
 from mingtu_ai.history import HistoryStore
 from mingtu_ai.notifications import NotificationService
 from mingtu_ai.runtime.instance import ResidentAlreadyRunning, resident_lock
+from mingtu_ai.screenshot_demo import ScreenshotProvider, screenshot_monitor
 from mingtu_ai.ui import NativeUiUnavailable, run_native_ui
+from mingtu_ai.watcher import OwnedMoveSuppressor
 
 
 def _default_watch_directories(environ: dict[str, str] | os._Environ[str], *, course: bool = False) -> list[Path]:
@@ -108,6 +114,7 @@ def build_parser(
     mode.add_argument("--batch", "--batch-dir", metavar="DIR", type=Path, help="批次重命名指定資料夾內的所有檔案")
     mode.add_argument("--doctor", action="store_true", help="檢查本地執行環境")
     mode.add_argument("--course", action="store_true", help="啟動終端操作介面（預設）")
+    mode.add_argument("--screenshot-demo", action="store_true", help="用本機視覺模型為 Mac 截圖建議簡短檔名")
     mode.add_argument("--desktop", action="store_true", help="明確開啟舊版桌面介面")
     mode.add_argument("--setup", action="store_true", help="互動選擇監控資料夾與本機模型")
     mode.add_argument("--list-models", metavar="DIR", type=Path, help="列出資料夾內可讀的本機 GGUF")
@@ -205,8 +212,14 @@ def _watch_directories(
     args: argparse.Namespace,
     environ: dict[str, str] | os._Environ[str],
 ) -> list[Path]:
-    selected = args.watch if args.watch is not None else _default_watch_directories(environ, course=args.course)
     home = home_directory(environ)
+    if args.watch is not None:
+        selected = args.watch
+    elif args.screenshot_demo:
+        screenshot_path = macos_screencapture_location(home, key="location-screenshot")
+        selected = [screenshot_path or macos_screencapture_location(home) or home / "Desktop"]
+    else:
+        selected = _default_watch_directories(environ, course=args.course)
     return [_expand_path(path, home).absolute() for path in selected]
 
 
@@ -286,11 +299,25 @@ def create_coordinator(
         _validate_server(config.llama.binary)
     history_path = _history_path(args, environ)
     _validate_history_location(history_path, watch_directories)
+    options = {}
+    if args.screenshot_demo:
+        if config.llama.mmproj_path is None:
+            raise ValueError("截圖展示需要相容的視覺投影檔，請指定 --mmproj")
+        for path in watch_directories:
+            if not path.is_dir() or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+                raise ValueError(f"截圖資料夾不存在或無法讀寫：{path}")
+        owned_moves = OwnedMoveSuppressor()
+        options = {
+            "provider_factory": partial(ScreenshotProvider, config=config.provider),
+            "monitor_factory": partial(screenshot_monitor, owned_moves=owned_moves),
+            "owned_moves": owned_moves,
+        }
     return ApplicationCoordinator(
         config=config,
         watch_directories=watch_directories,
         history=HistoryStore(history_path),
         notifications=notifications or NotificationService(),
+        **options,
     )
 
 
@@ -391,6 +418,8 @@ def main(
     input_stream = stdin or sys.stdin
     parser = build_parser(environ)
     args = parser.parse_args(argv)
+    if args.screenshot_demo and sys.platform != "darwin":
+        parser.error("--screenshot-demo 僅支援 macOS")
     if args.clear_mmproj and not (args.save_settings or args.setup):
         parser.error("--clear-mmproj 必須搭配 --save-settings 或 --setup")
 
@@ -409,7 +438,9 @@ def main(
             environ=environ,
         )
 
-    if not (args.once or args.batch or args.doctor or args.desktop or args.headless or args.start_minimized):
+    if args.screenshot_demo or not (
+        args.once or args.batch or args.doctor or args.desktop or args.headless or args.start_minimized
+    ):
         args.course = True
 
     try:
@@ -457,9 +488,13 @@ def main(
                 watch_kwargs = {}
             else:
                 watches = _watch_directories(args, environ)
-                _ensure_macos_default_screenshot_directory(watches, environ)
+                if not args.screenshot_demo:
+                    _ensure_macos_default_screenshot_directory(watches, environ)
                 watch_kwargs = {"watch_directories": watches}
             if args.course:
+                if args.screenshot_demo and args.history_db is None:
+                    session = stack.enter_context(TemporaryDirectory(prefix="mingtu-screenshot-demo-"))
+                    args.history_db = Path(session) / "history.sqlite3"
                 notifications = NotificationService(CourseNotificationBackend(out))
                 coordinator = stack.enter_context(
                     create_coordinator(
@@ -469,6 +504,10 @@ def main(
                         **watch_kwargs,
                     )
                 )
+                if args.screenshot_demo:
+                    print("等畫面顯示「正在監控」，再按 ⌘⇧4 截圖。可在另一個終端機開啟 Finder", file=out)
+                    for path in coordinator.watch_directories:
+                        print(f"open {shlex.quote(str(path))}", file=out)
                 run_course_console(coordinator, stdin=input_stream, stdout=out)
                 return 0
 

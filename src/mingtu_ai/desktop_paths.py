@@ -128,7 +128,7 @@ _MACOS_SCREENCAPTURE_DOMAIN = "com.apple.screencapture"
 _MACOS_DEFAULTS_TIMEOUT_SECONDS = 5.0
 
 
-def macos_screencapture_location(home: Path) -> Path | None:
+def macos_screencapture_location(home: Path, *, key: str = "location") -> Path | None:
     """Read the folder macOS saves screenshots to, or ``None`` when unset.
 
     Unset means macOS uses its own default (the Desktop). Any read failure is
@@ -139,7 +139,7 @@ def macos_screencapture_location(home: Path) -> Path | None:
         os.fspath(_MACOS_DEFAULTS),
         "read",
         _MACOS_SCREENCAPTURE_DOMAIN,
-        "location",
+        key,
     ]
     try:
         result = subprocess.run(

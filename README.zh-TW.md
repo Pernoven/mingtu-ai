@@ -13,6 +13,8 @@
 
 [隔離測試與程式碼導讀](docs/python-course.md) · [功能分工與 15 分鐘影片分鏡](docs/course-delivery.md)
 
+在 macOS 可用[截圖展示模式](docs/python-course.md#macos-截圖展示)。本機視覺模型會根據畫面內容建議簡短的英文檔名，確認後在 Finder 的原資料夾即可看到新檔名。
+
 ## 工作流程示意
 
 ```text

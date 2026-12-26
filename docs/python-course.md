@@ -2,6 +2,23 @@
 
 使用者把檔案放入監控資料夾，程式等檔案寫完，再請本機模型建議容易搜尋的名稱。使用者確認後才改名，也能從歷史紀錄把檔案恢復成原名。
 
+## macOS 截圖展示
+
+備妥 Python 3.13、專案相依套件、支援多模態推論的 `llama-server`，以及相容的 GGUF 主模型和視覺投影檔。從專案根目錄執行下列指令，並換成自己的模型路徑。執行時使用本機模型。
+
+```sh
+env PYTHONPATH=src python -m mingtu_ai --screenshot-demo \
+    --model "/path/to/vision-model.gguf" \
+    --mmproj "/path/to/mmproj.gguf"
+```
+
+用 `--llama-server FILE` 可指定不在 `PATH` 裡的執行檔。預設監控 macOS 目前的截圖儲存資料夾。若沒有設定儲存位置，會使用桌面。可用 `--watch DIR` 指定其他既有資料夾。展示預設使用當次的暫存歷史紀錄，離開時清除。若要留存紀錄，可用 `--history-db FILE` 指定監控區外的資料庫。
+
+1. 等到「正在監控」。把終端機印出的 `open …` 貼到另一個分頁，在 Finder 顯示被監控的資料夾。
+2. 用 **⌘⇧4** 擷取合成或公開內容並存成 PNG 或 JPEG。展示模式會處理開始監控後新增或更新的圖片。
+3. 看到「收到新的檔名建議」後輸入 `pending`。模型依照畫面內容提供簡短英文檔名，例如 `folder_structure_comparison.png`。系統檔名及檔案修改時間不會送給模型。
+4. 輸入 `accept N`，用實際建議編號取代 N。Finder 裡的檔案會在原資料夾改名。用畫面印出的 `undo M` 復原，再輸入 `quit` 離開。
+
 ## 在 CachyOS 與 macOS 重現同一次展示
 
 兩人使用同一個 commit、相同的 Python 3.13 小版本與相同的本機 GGUF。Mac 實機完整流程尚待驗證。[分工、驗收紀錄與錄影分鏡](course-delivery.md)

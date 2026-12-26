@@ -97,6 +97,8 @@ Configuration precedence is command-line paths, applicable `MINGTU_AI_*` environ
 
 Once monitoring starts, add a synthetic text file and enter `pending`, `accept N`, `history`, `undo M`, then `quit`. Use the suggestion ID for N and the successful rename ID for M. `ignore N` dismisses a proposal. A blank Enter does not repeat the preceding command.
 
+On macOS, [the screenshot demo](docs/python-course.md#macos-截圖展示) watches the system screenshot folder and uses a local vision model to suggest short English filenames. Review the suggestion in the console and confirm it to rename the image in place.
+
 ### Optional example: analyze one generated file
 
 Use an existing `llama-server` and a compatible local GGUF model. Replace the example model path with your own. For screenshots, pass the matching projector with `--mmproj` when the model requires it. [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [Google's Gemma GGUF files](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf)
