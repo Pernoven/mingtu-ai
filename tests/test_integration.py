@@ -76,7 +76,7 @@ class ReadingProvider:
         with self.runtime.job():
             self.reads.extend(path.read_bytes() for path in item.image_paths)
         return NamingSuggestion(
-            suggested_stem="圖片_內容",
+            suggested_stem="Image_Content",
             detected_language="zh-Hant",
             category="image",
             keywords=["圖片"],

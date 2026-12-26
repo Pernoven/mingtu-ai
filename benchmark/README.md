@@ -76,8 +76,10 @@ file paths.
 
 Useful automatic fields:
 
-- `expected_terms`: terms that should remain in the generated stem.
-- `expected_stem_tokens`: broader searchable words expected in the stem.
+- `expected_terms`: terms that should remain in the generated stem. Stems are
+  English only, so use English terms; non-English terms never match.
+- `expected_stem_tokens`: broader searchable words expected in the stem, also in
+  English.
 - `expected_language`, `expected_category`, `expected_adapter_kind`: exact-match
   checks when a stable expectation exists.
 - `manual_scores`: optional 0–5 scores for `content_understanding`,
