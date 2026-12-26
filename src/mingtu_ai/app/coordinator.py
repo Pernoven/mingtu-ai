@@ -134,8 +134,10 @@ class ApplicationCoordinator:
         owned_moves: OwnedMoveSuppressor | None = None,
         edit_name: EditName | None = None,
         open_folder: FolderOpener | None = None,
+        english_errors: bool = False,
     ) -> None:
         self.config = config
+        self._english_errors = english_errors
         self._watch_directories: list[Path] = [
             Path(path).expanduser().absolute() for path in watch_directories
         ]
@@ -171,6 +173,9 @@ class ApplicationCoordinator:
     def watch_directories(self) -> tuple[Path, ...]:
         with self._decision_lock:
             return tuple(self._watch_directories)
+
+    def _error_text(self, chinese: str, english: str) -> str:
+        return english if self._english_errors else chinese
 
     def add_watch_directory(self, directory: Path | str) -> tuple[Path, ...]:
         candidate = Path(directory).expanduser().absolute()
@@ -227,11 +232,15 @@ class ApplicationCoordinator:
     def analyze_once(self, path: Path | str) -> SuggestionProposal:
         source = Path(path).expanduser().absolute()
         if should_ignore(source):
-            raise ProcessingError(f"不處理目錄、符號連結、隱藏或未完成檔案：{source}")
+            message = self._error_text(
+                "不處理目錄、符號連結、隱藏或未完成檔案：{source}",
+                "Cannot process folders, symbolic links, or hidden or incomplete files ({source})",
+            )
+            raise ProcessingError(message.format(source=source))
         task = self._queue.submit(source)
         self._queue.run_until_idle()
         if task.state is not TaskState.SUCCEEDED or task.result is None:
-            raise ProcessingError(task.error or "處理失敗")
+            raise ProcessingError(task.error or self._error_text("處理失敗", "Could not process the file"))
         return task.result
 
     def analyze_batch(
@@ -357,7 +366,7 @@ class ApplicationCoordinator:
     ) -> None:
         """Queue watched files and signal readiness after registration."""
         if not self.watch_directories:
-            raise ValueError("常駐監控至少需要一個目錄")
+            raise ValueError(self._error_text("常駐監控至少需要一個目錄", "Select at least one folder to watch."))
         stopper = stop_event or threading.Event()
         self._queue.start(handler=self._analyze_watched)
         try:
@@ -421,7 +430,7 @@ class ApplicationCoordinator:
         with self._adapter_factory(path) as adapted:
             authoritative_identity = adapted.source_identity or identity_before
             if authoritative_identity != identity_before:
-                raise FileChangedError("檔案在安全開啟前已變更")
+                raise FileChangedError(self._error_text("檔案在安全開啟前已變更", "The file changed before it could be opened safely."))
             if expected_identity is not None and adapted.unreadable_office_container:
                 # Downloaders can close a placeholder before writing the final ZIP.
                 # Leave this version eligible for the next completed write event.
@@ -440,7 +449,7 @@ class ApplicationCoordinator:
                 suggestion = scoped_provider.analyze(request)
         identity_after = self._analysis_identity(path)
         if identity_after != authoritative_identity:
-            raise FileChangedError("檔案在分析期間已變更")
+            raise FileChangedError(self._error_text("檔案在分析期間已變更", "The file changed during analysis."))
 
         safe_stem = sanitize_stem(suggestion.suggested_stem, fallback=path.stem)
         if batch_info and batch_info[1] != BatchPreset.DEFAULT:
@@ -496,10 +505,12 @@ class ApplicationCoordinator:
 
     def _check_proposal_capacity(self) -> None:
         if len(self._pending_proposals) >= MAX_PENDING_PROPOSALS:
-            raise ProcessingError(
+            raise ProcessingError(self._error_text(
                 f"待決建議已達 {MAX_PENDING_PROPOSALS} 筆；請先接受或忽略建議，"
-                "再手動重新分析此檔案。原檔保持不變。"
-            )
+                "再手動重新分析此檔案。原檔保持不變。",
+                f"There are already {MAX_PENDING_PROPOSALS} pending suggestions. "
+                "Accept or dismiss one before trying again.",
+            ))
 
     def list_pending_proposals(self) -> tuple[PendingProposalSnapshot, ...]:
         """Return a bounded immutable snapshot; proposals do not survive restart."""
@@ -525,7 +536,7 @@ class ApplicationCoordinator:
             candidate = unique_destination(path, safe_stem, index=index)
             if candidate == path or not (candidate.exists() or candidate.is_symlink()):
                 return candidate.name
-        raise ProcessingError("找不到可用的建議檔名")
+        raise ProcessingError(self._error_text("找不到可用的建議檔名", "Could not find an available filename."))
 
     def accept(
         self,
@@ -573,7 +584,10 @@ class ApplicationCoordinator:
                 proposal.source_identity is not None
                 and self._source_identity(proposal.source_path) != proposal.source_identity
             ):
-                raise ProcessingError("原檔案在建議後已移動或變更，已取消改名")
+                raise ProcessingError(self._error_text(
+                    "原檔案在建議後已移動或變更，已取消改名",
+                    "The original file moved or changed after the suggestion was made. Rename cancelled.",
+                ))
             requested_filename = unique_destination(proposal.source_path, stem).name
             with self._owned_moves.move_guard():
                 if requested_filename == proposal.source_path.name:
@@ -630,7 +644,7 @@ class ApplicationCoordinator:
         try:
             return self._source_identity(path)
         except FileNotFoundError as error:
-            raise FileChangedError("檔案已移動或移除") from error
+            raise FileChangedError(self._error_text("檔案已移動或移除", "The file moved or was removed.")) from error
 
     def edit(self, proposal: SuggestionProposal) -> HistoryEvent | None:
         with self._decision_lock:

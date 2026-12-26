@@ -8,7 +8,6 @@ from functools import partial
 import json
 import os
 from pathlib import Path
-import shlex
 import sys
 from tempfile import TemporaryDirectory
 from typing import Sequence, TextIO
@@ -16,7 +15,7 @@ from typing import Sequence, TextIO
 from mingtu_ai import AppConfig, LlamaServerConfig, __version__
 from mingtu_ai.app import ApplicationCoordinator, ProcessingError
 from mingtu_ai.config import resolve_llama_server_path
-from mingtu_ai.course import CourseNotificationBackend, run_course_console
+from mingtu_ai.course import CourseNotificationBackend, EnglishCourseNotifications, run_course_console
 from mingtu_ai.desktop_paths import (
     home_directory,
     load_user_settings,
@@ -244,9 +243,11 @@ def _validate_history_location(
             )
 
 
-def _validate_server(path: Path | None) -> None:
+def _validate_server(path: Path | None, *, english: bool = False) -> None:
     if path is None or not path.is_file() or not os.access(path, os.X_OK):
         location = path if path is not None else "PATH"
+        if english:
+            raise ValueError(f"Cannot find an executable llama-server in {location}. Use --llama-server to set its path.")
         raise ValueError(f"找不到可執行的 llama-server（{location}）。請用 --llama-server 指定執行檔。")
 
 
@@ -255,26 +256,36 @@ def _is_projector(path: Path) -> bool:
     return path.name.casefold().startswith("mmproj")
 
 
-def _validate_model(path: Path | None, *, projector: bool = False) -> None:
+def _validate_model(path: Path | None, *, projector: bool = False, english: bool = False) -> None:
     if projector:
         if path is None:
             return
         result = check_mmproj(path)
         if result.status == CheckStatus.FAIL:
+            if english:
+                raise ValueError(f"Cannot read a valid projector GGUF at {path}. Check --mmproj.")
             raise ValueError(
                 f"{result.summary}。請用 --mmproj 指定有效的投影檔，"
                 "或用 --save-settings --clear-mmproj 清除已儲存的路徑。"
             )
         return
     if path is not None and _is_projector(path):
+        if english:
+            raise ValueError("Set the main GGUF with --model and the projector with --mmproj.")
         raise ValueError("請用 --model 指定主模型，投影檔請另用 --mmproj 指定。")
     result = check_model(path)
     if result.status == CheckStatus.FAIL:
+        if english:
+            if path is None:
+                raise ValueError("Set the main GGUF with --model.")
+            raise ValueError(f"Cannot read a valid model GGUF at {path}. Check --model.")
         raise ValueError(f"{result.summary}。請用 --setup 重新選擇本機 GGUF。")
     if result.status == CheckStatus.WARN and path is not None:
         # Ollama blobs have no .gguf suffix, so check_model skips the header.
         with path.open("rb") as stream:
             if stream.read(4) != b"GGUF":
+                if english:
+                    raise ValueError(f"Invalid GGUF header in {path}. Check --model.")
                 raise ValueError(f"GGUF 檔頭無效：{path}。請用 --setup 重新選擇本機 GGUF。")
 
 
@@ -294,23 +305,24 @@ def create_coordinator(
     if args.course:
         if not watch_directories:
             raise ValueError("首次使用請執行 --setup，或用 --watch 指定監控資料夾")
-        _validate_model(config.llama.model_path)
-        _validate_model(config.llama.mmproj_path, projector=True)
-        _validate_server(config.llama.binary)
+        _validate_model(config.llama.model_path, english=args.screenshot_demo)
+        _validate_model(config.llama.mmproj_path, projector=True, english=args.screenshot_demo)
+        _validate_server(config.llama.binary, english=args.screenshot_demo)
     history_path = _history_path(args, environ)
     _validate_history_location(history_path, watch_directories)
     options = {}
     if args.screenshot_demo:
         if config.llama.mmproj_path is None:
-            raise ValueError("截圖展示需要相容的視覺投影檔，請指定 --mmproj")
+            raise ValueError("The screenshot demo needs a vision projector. Use --mmproj to set its path.")
         for path in watch_directories:
             if not path.is_dir() or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
-                raise ValueError(f"截圖資料夾不存在或無法讀寫：{path}")
+                raise ValueError(f"The screenshot folder is missing or inaccessible ({path}).")
         owned_moves = OwnedMoveSuppressor()
         options = {
-            "provider_factory": partial(ScreenshotProvider, config=config.provider),
+            "provider_factory": partial(ScreenshotProvider, config=config.provider, english_errors=True),
             "monitor_factory": partial(screenshot_monitor, owned_moves=owned_moves),
             "owned_moves": owned_moves,
+            "english_errors": True,
         }
     return ApplicationCoordinator(
         config=config,
@@ -419,7 +431,7 @@ def main(
     parser = build_parser(environ)
     args = parser.parse_args(argv)
     if args.screenshot_demo and sys.platform != "darwin":
-        parser.error("--screenshot-demo 僅支援 macOS")
+        parser.error("--screenshot-demo requires macOS")
     if args.clear_mmproj and not (args.save_settings or args.setup):
         parser.error("--clear-mmproj 必須搭配 --save-settings 或 --setup")
 
@@ -495,7 +507,10 @@ def main(
                 if args.screenshot_demo and args.history_db is None:
                     session = stack.enter_context(TemporaryDirectory(prefix="mingtu-screenshot-demo-"))
                     args.history_db = Path(session) / "history.sqlite3"
-                notifications = NotificationService(CourseNotificationBackend(out))
+                notifications = (
+                    EnglishCourseNotifications(out) if args.screenshot_demo
+                    else NotificationService(CourseNotificationBackend(out))
+                )
                 coordinator = stack.enter_context(
                     create_coordinator(
                         args,
@@ -504,11 +519,10 @@ def main(
                         **watch_kwargs,
                     )
                 )
-                if args.screenshot_demo:
-                    print("等畫面顯示「正在監控」，再按 ⌘⇧4 截圖。可在另一個終端機開啟 Finder", file=out)
-                    for path in coordinator.watch_directories:
-                        print(f"open {shlex.quote(str(path))}", file=out)
-                run_course_console(coordinator, stdin=input_stream, stdout=out)
+                run_course_console(
+                    coordinator, stdin=input_stream, stdout=out,
+                    english=args.screenshot_demo, compact_intro=args.screenshot_demo,
+                )
                 return 0
 
             coordinator = stack.enter_context(
@@ -572,11 +586,11 @@ def main(
                 print("\n命圖 AI 已停止。", file=out)
             return 0
     except KeyboardInterrupt:
-        print("\n命圖 AI 已停止。", file=out)
+        print("\nMingtu AI stopped." if args.screenshot_demo else "\n命圖 AI 已停止。", file=out)
         return 0
     except ResidentAlreadyRunning as exc:
         print(str(exc), file=out)
         return 0
     except (ProcessingError, OSError, ValueError, RuntimeError) as exc:
-        print(f"命圖 AI 錯誤：{exc}", file=err)
+        print(f"Mingtu AI error: {exc}" if args.screenshot_demo else f"命圖 AI 錯誤：{exc}", file=err)
         return 1
